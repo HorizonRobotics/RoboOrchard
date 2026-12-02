@@ -40,5 +40,7 @@ numpy
 # robo_orchard_wuji_glove_ros2
 wuji-sdk==2026.10.26
 # robo_orchard_teleop_ros2
+feetech-servo-sdk
+pyserial
 sshkeyboard
 ikpy==4.5.0

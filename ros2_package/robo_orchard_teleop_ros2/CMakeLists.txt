@@ -29,6 +29,8 @@ install(TARGETS _ik
 set(TELEOP_ENTRYPOINTS
   "teleop_engagement|robo_orchard_teleop_ros2.engagement"
   "pico_bridge|robo_orchard_teleop_ros2.bridge.pico.node"
+  "feetech_bridge_node|robo_orchard_teleop_ros2.bridge.feetech.node"
+  "feetech_joint_teleop_node|robo_orchard_teleop_ros2.bridge.feetech.teleop"
   "hexfellow_chassis_pico_vr_teleop|robo_orchard_teleop_ros2.robot.hexfellow.chassis.pico_vr"
   "hexfellow_lift_pico_vr_teleop|robo_orchard_teleop_ros2.robot.hexfellow.lift.pico_vr"
   "keyboard_trigger|robo_orchard_teleop_ros2.take_over.trigger.keyboard"

@@ -6,6 +6,9 @@ or Wuji gloves. The package also provides teleoperation input for DAgger.
 ## Teleoperation modes
 
 - **Aloha leader-follower** — control a Piper follower from a leader arm.
+- **Feetech leader-follower** — read one or more Feetech serial servos on
+  `/feetech_bridge/joint_state` via `feetech_bridge_node` and map each arm's
+  joints to follower commands via `feetech_joint_teleop_node`.
 - **Pico VR** — control arm poses and grippers; use the controller sticks
   for Hexfellow chassis motion and lift position.
 - **Wuji glove** — control Wuji Hand1 or Wuji Hand2.
@@ -48,6 +51,7 @@ Install the additional official dependencies for your devices:
 | Wuji Hand1 | [`wujihand_bringup`](https://github.com/wuji-technology/wujihandros2) |
 | Wuji Hand2 | [Wuji SDK C 2026.10.26](../robo_orchard_wuji2_ros2/README.md) |
 | Wuji glove | [Wuji Python SDK 2026.10.26 and glove setup](../robo_orchard_wuji_glove_ros2/README.md#vendor-sdk) |
+| Feetech leader bus | `feetech-servo-sdk`, `pyserial` (`python3-serial`) |
 | Pico VR | [XRoboToolkit-PC-Service-Pybind](https://github.com/XR-Robotics/XRoboToolkit-PC-Service-Pybind), with [this binding patch](patches/py_bindings.cpp) replacing `bindings/py_bindings.cpp` |
 
 ## Quick start
@@ -59,6 +63,36 @@ use `--show-args` to view its parameters and defaults:
 ```bash
 ros2 launch robo_orchard_teleop_ros2 <launch_file> --show-args
 ```
+
+For Feetech leader arms, copy [config/feetech_bridge.example.yaml](config/feetech_bridge.example.yaml)
+to configure the serial bus (`servo_ids`, `joint_names`, `joint_directions`,
+and `joint_zero_offsets_rad`) and launch the bus bridge with
+[launch/feetech_bridge.launch.py](launch/feetech_bridge.launch.py). Copy
+[config/feetech_joint_teleop.example.yaml](config/feetech_joint_teleop.example.yaml)
+for each follower arm (`feetech_joint_teleop_node`), supplying explicit joint
+offsets and limits before startup:
+
+- **Coordinate layers** — `feetech_bridge_node` publishes calibrated leader
+  angles on `/feetech_bridge/joint_state` (`friction_assist_*` currents act in
+  raw encoder space where positive drives raw angle up, while
+  `effort_command_topic` takes calibrated leader joint effort; HLS register
+  polarity is handled inside the driver). `feetech_joint_teleop_node` binds
+  those leader joints to a follower URDF via
+  `q_target = direction * scale * q_leader + offset`.
+- **Calibrating a new follower arm** — place the follower in a known reference
+  pose `q_follower_ref` and hold the leader in the matching posture to read
+  `q_leader_ref`. Jog each leader joint slightly along the follower URDF's
+  positive rotation direction: set `joint_directions[i]` to `+1.0` if
+  `q_leader` increases or `-1.0` if it decreases, then compute
+  `joint_offsets_rad[i] = q_follower_ref[i] - joint_directions[i] * joint_scales[i] * q_leader_ref[i]`.
+- **Trailing gripper & haptic wall** — when `has_gripper: true`, derive the
+  last entry's `direction`, `scale`, and `offset` from the open and closed
+  endpoints `(q_leader_open -> q_follower_open, q_leader_closed -> q_follower_closed)`.
+  To enable squeeze resistance, wire `gripper_haptic_effort_topic` to the
+  bridge's `effort_command_topic` (with `friction_assist_enabled: true` and the
+  gripper servo ID in `friction_assist_servo_ids`), and set
+  `gripper_close_direction` to `-1.0` if closing decreases the follower gripper
+  coordinate (for example `5.4 -> 0.0`) or `+1.0` if closing increases it.
 
 Wuji glove launches (including DAgger and Marvin combinations) require
 `hand_serial_number` for each Hand2 when starting multiple Hand2 devices.

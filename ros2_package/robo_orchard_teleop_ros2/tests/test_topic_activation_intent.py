@@ -16,18 +16,14 @@
 
 from __future__ import annotations
 import importlib.util
+import sys
 from pathlib import Path
 
 import test_pico_vr_node as pico_stubs
 
-MODULE_PATH = (
-    Path(__file__).resolve().parents[1]
-    / "robo_orchard_teleop_ros2"
-    / "bridge"
-    / "pico"
-    / "intent"
-    / "activation.py"
-)
+PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "robo_orchard_teleop_ros2"
+SHARED_MODULE_PATH = PACKAGE_ROOT / "activation" / "intent.py"
+MODULE_PATH = PACKAGE_ROOT / "bridge" / "pico" / "intent" / "activation.py"
 
 
 class _Clock:
@@ -38,9 +34,9 @@ class _Clock:
         return self.now
 
 
-def _load_module():
+def _load_shared_module():
     spec = importlib.util.spec_from_file_location(
-        "topic_activation_intent_under_test", MODULE_PATH
+        "robo_orchard_teleop_ros2.activation.intent", SHARED_MODULE_PATH
     )
     module = importlib.util.module_from_spec(spec)
     assert spec.loader is not None
@@ -48,11 +44,48 @@ def _load_module():
     return module
 
 
+def _load_module():
+    shared = _load_shared_module()
+    saved = sys.modules.get("robo_orchard_teleop_ros2.activation.intent")
+    sys.modules["robo_orchard_teleop_ros2.activation.intent"] = shared
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "topic_activation_intent_under_test", MODULE_PATH
+        )
+        module = importlib.util.module_from_spec(spec)
+        assert spec.loader is not None
+        spec.loader.exec_module(module)
+        return module
+    finally:
+        if saved is None:
+            sys.modules.pop("robo_orchard_teleop_ros2.activation.intent", None)
+        else:
+            sys.modules["robo_orchard_teleop_ros2.activation.intent"] = saved
+
+
 def _message(state: int):
     message_type = pico_stubs.sys.modules[
         "robo_orchard_teleop_msg_ros2.msg"
     ].TeleopActivationState
     return message_type(state=state)
+
+
+def test_shared_monitor_has_no_pico_msg_dependency():
+    saved_pico = sys.modules.pop("robo_orchard_pico_msg_ros2", None)
+    saved_pico_msg = sys.modules.pop("robo_orchard_pico_msg_ros2.msg", None)
+    try:
+        shared = _load_shared_module()
+        clock = _Clock()
+        monitor = shared.TopicActivationMonitor(timeout_s=0.2, monotonic=clock)
+        monitor.update(_message(shared.TeleopActivationState.INACTIVE))
+        monitor.update(_message(shared.TeleopActivationState.ACTIVE))
+        assert monitor.status() == (True, "active")
+        assert monitor.is_held()
+    finally:
+        if saved_pico is not None:
+            sys.modules["robo_orchard_pico_msg_ros2"] = saved_pico
+        if saved_pico_msg is not None:
+            sys.modules["robo_orchard_pico_msg_ros2.msg"] = saved_pico_msg
 
 
 def test_active_requires_an_inactive_heartbeat_first():

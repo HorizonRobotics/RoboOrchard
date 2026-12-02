@@ -1,0 +1,38 @@
+# Copy outside the package and fill in the serial device and per-joint
+# calibration for the servos chained on one Feetech bus (1..N servos).
+# The top-level key must match the node name (default: feetech_bridge_node).
+feetech_bridge_node:
+  ros__parameters:
+    device: "<feetech-serial-device>"
+    baudrate: 1000000
+    servo_ids: [1, 2, 3, 4, 5, 6, 7]
+    joint_names:
+      [leader_joint_1, leader_joint_2, leader_joint_3, leader_joint_4,
+       leader_joint_5, leader_joint_6, leader_joint_7]
+    joint_directions: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+    joint_zero_offsets_rad: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    output_topic: /feetech_bridge/joint_state
+    target_read_hz: 200.0
+    disable_torque_on_start: true
+    reconnect_interval_s: 1.0
+    max_consecutive_read_failures: 3
+
+    # Optional constant-current friction compensation gated on activation.
+    friction_assist_enabled: false
+    friction_assist_activation_topic: /teleop/activation/state
+    friction_assist_activation_timeout_s: 0.2
+    friction_assist_servo_ids: [1]
+    friction_assist_hz: 100.0
+    friction_assist_dither_raw: [0]
+    friction_assist_positive_current_raw: [0]
+    friction_assist_negative_current_raw: [0]
+    friction_assist_velocity_enabled: true
+    friction_assist_max_speed_deg_s: 300.0
+    friction_assist_health_hz: 10.0
+    friction_assist_min_voltage_v: 9.0
+    friction_assist_max_voltage_v: 13.0
+    friction_assist_max_temperature_c: 50
+    friction_assist_max_actual_current_raw: 350
+    effort_command_topic: ""
+    effort_command_timeout_s: 0.15
+    effort_command_max_current_raw: 220
