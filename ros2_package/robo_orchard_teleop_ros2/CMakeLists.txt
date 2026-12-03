@@ -36,6 +36,7 @@ set(TELEOP_ENTRYPOINTS
   "keyboard_trigger|robo_orchard_teleop_ros2.take_over.trigger.keyboard"
   "piper_pico_vr_teleop|robo_orchard_teleop_ros2.robot.piper.pico_vr"
   "franka_pico_vr_teleop|robo_orchard_teleop_ros2.robot.franka.pico_vr"
+  "revo2_pico_vr_teleop|robo_orchard_teleop_ros2.robot.revo2.pico_vr"
   "robotiq_pico_vr_teleop|robo_orchard_teleop_ros2.robot.robotiq.pico_vr"
   "marvin_pico_vr_teleop|robo_orchard_teleop_ros2.robot.marvin.pico_vr"
   "teleop_keyboard_node|robo_orchard_teleop_ros2.activation.keyboard")

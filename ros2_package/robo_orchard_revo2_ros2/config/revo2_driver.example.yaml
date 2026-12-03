@@ -1,0 +1,19 @@
+/**:
+  ros__parameters:
+    hand_side: "left"
+    serial_port: ""
+    baudrate: 460800
+    slave_id: 0
+    use_fake: false
+    auto_enable: true
+    poll_frequency_hz: 100.0
+    command_speed: 800
+    command_timeout_s: 0.4
+    io_timeout_s: 0.05
+    disconnect_after_failures: 3
+    max_current_ma: 800
+    turbo: true
+    reset_positions_rad: [0.0, 1.242672, 0.0, 0.0, 0.0, 0.0]
+    joint_state_topic: "joint_states"
+    joint_command_topic: "joint_cmd"
+    status_topic: "status"

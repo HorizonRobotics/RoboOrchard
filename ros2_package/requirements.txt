@@ -39,6 +39,8 @@ scipy
 numpy
 # robo_orchard_wuji_glove_ros2
 wuji-sdk==2026.10.26
+# robo_orchard_revo2_ros2
+bc-stark-sdk==2.0.9
 # robo_orchard_teleop_ros2
 feetech-servo-sdk
 pyserial

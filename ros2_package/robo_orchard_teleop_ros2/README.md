@@ -51,6 +51,7 @@ Install the additional official dependencies for your devices:
 | Wuji Hand1 | [`wujihand_bringup`](https://github.com/wuji-technology/wujihandros2) |
 | Wuji Hand2 | [Wuji SDK C 2026.10.26](../robo_orchard_wuji2_ros2/README.md) |
 | Wuji glove | [Wuji Python SDK 2026.10.26 and glove setup](../robo_orchard_wuji_glove_ros2/README.md#vendor-sdk) |
+| BrainCo Revo2 | [`bc-stark-sdk==2.0.9` and Revo2 driver](../robo_orchard_revo2_ros2/README.md) |
 | Feetech leader bus | `feetech-servo-sdk`, `pyserial` (`python3-serial`) |
 | Pico VR | [XRoboToolkit-PC-Service-Pybind](https://github.com/XR-Robotics/XRoboToolkit-PC-Service-Pybind), with [this binding patch](patches/py_bindings.cpp) replacing `bindings/py_bindings.cpp` |
 
@@ -93,6 +94,21 @@ offsets and limits before startup:
   gripper servo ID in `friction_assist_servo_ids`), and set
   `gripper_close_direction` to `-1.0` if closing decreases the follower gripper
   coordinate (for example `5.4 -> 0.0`) or `+1.0` if closing increases it.
+
+For BrainCo Revo2 dexterous hands, run `revo2_pico_vr_teleop` alongside
+[robo_orchard_revo2_ros2](../robo_orchard_revo2_ros2/README.md) (`revo2_driver`
+/ `revo2_dual_driver`) to map the Pico controller trigger (`0.0 -> 1.0`)
+linearly onto a collision-free power grasp (`open_pose_rad -> close_pose_rad`,
+with `open_pose_rad` pre-abducting the thumb into opposition so closing has no
+trigger deadzone). Hold the corresponding Pico Grip button
+(`operator_input_source:=pico`, or arm `/teleop/activation/state` with
+`operator_input_source:=keyboard`) to publish 6-DOF `JointState` commands to
+`/robot/<side>_hand/joint_cmd`; output is suppressed and requires re-arming
+whenever `/robot/control/status` enters `RESETTING` or `VRState` goes stale:
+
+```bash
+ros2 run robo_orchard_teleop_ros2 revo2_pico_vr_teleop
+```
 
 Wuji glove launches (including DAgger and Marvin combinations) require
 `hand_serial_number` for each Hand2 when starting multiple Hand2 devices.

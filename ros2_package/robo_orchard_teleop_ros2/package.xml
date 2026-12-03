@@ -41,6 +41,7 @@
   <exec_depend>robo_orchard_control_manager_ros2</exec_depend>
   <exec_depend>robo_orchard_marvin_ros2</exec_depend>
   <exec_depend>robo_orchard_piper_ros2</exec_depend>
+  <exec_depend>robo_orchard_revo2_ros2</exec_depend>
   <exec_depend>robo_orchard_robotiq_ros2</exec_depend>
   <exec_depend>robo_orchard_wuji_glove_ros2</exec_depend>
   <exec_depend>robo_orchard_wuji2_ros2</exec_depend>
