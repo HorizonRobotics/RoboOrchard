@@ -1,0 +1,54 @@
+g1d_driver:
+  ros__parameters:
+    interface: ""
+    sdk_domain_id: 0
+    robot_description_file: ""
+    base_frame: torso_link
+    left_ee_frame: left_wrist_yaw_link
+    right_ee_frame: right_wrist_yaw_link
+    publish_tf: true
+    has_gripper: true
+    has_head: true
+    release_motion_mode: false
+    enabled_side: both
+    auto_enable_side: both
+    auto_enable_waist: false
+    auto_enable_head: false
+    max_velocity_rad_s: 2.0
+    align_velocity_rad_s: 0.5
+    gripper_velocity_rad_s: 20.0
+    gripper_max_tracking_error_rad: 0.45
+    gripper_kp: 5.0
+    gripper_kd: 0.05
+    gripper_lower_rad: [-0.3, -0.3]
+    gripper_upper_rad: [5.4, 5.4]
+    ramp_seconds: 2.0
+    state_timeout_s: 0.1
+    command_timeout_s: 0.25
+    waist_reset_joint_position: [0.0, 0.0]
+    head_reset_joint_position: [0.0, 0.0]
+    reset_goal_tolerance_rad: 0.08
+    reset_gripper_goal_tolerance_rad: 0.15
+    reset_timeout_s: 20.0
+    waist_joint_names: [waist_yaw_joint, waist_pitch_joint]
+    waist_lower_rad: [-0.8, -0.05]
+    waist_upper_rad: [0.8, 1.22]
+    waist_kp: [100.0, 500.0]
+    waist_kd: [2.0, 12.0]
+    waist_velocity_rad_s: 0.2
+    head_joint_names: [neck_pitch_joint, neck_yaw_joint]
+    head_lower_rad: [-0.52, -1.0]
+    head_upper_rad: [0.52, 1.0]
+    head_kp: [30.0, 30.0]
+    head_kd: [2.0, 2.0]
+    head_velocity_rad_s: 0.5
+    lift_joint_name: lift_joint
+    lift_lower_m: 0.0
+    lift_upper_m: 0.42
+    lift_kp: 12.0
+    lift_kd: 0.2
+    lift_deadband_m: 0.003
+    lift_max_speed: 0.8
+    lift_state_timeout_s: 0.25
+    chassis_max_linear_m_s: 0.5
+    chassis_max_angular_rad_s: 0.8
