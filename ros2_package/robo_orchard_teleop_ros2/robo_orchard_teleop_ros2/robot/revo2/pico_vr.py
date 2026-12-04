@@ -236,6 +236,7 @@ class Revo2PicoVRTeleOpNode(Node):
                 source_type=side,
                 value_thresh=PICO_GRIP_VALUE_THRESH,
                 thresh=PICO_HOLD_DURATION_S,
+                clock_ns=lambda: round(self._monotonic() * 1e9),
             )
             for side in self.hand_sides
         }
@@ -251,9 +252,6 @@ class Revo2PicoVRTeleOpNode(Node):
         self._latest_vr: VRState | None = None
         self._latest_vr_monotonic: float | None = None
         self._resetting = False
-        self._pico_press_start_monotonic: dict[HandSide, float | None] = {
-            side: None for side in self.hand_sides
-        }
         self._pico_active: dict[HandSide, bool] = {
             side: False for side in self.hand_sides
         }
@@ -285,7 +283,6 @@ class Revo2PicoVRTeleOpNode(Node):
 
     def _disengage_side(self, side: HandSide, *, require_rearm: bool) -> None:
         self._pico_intents[side].reset()
-        self._pico_press_start_monotonic[side] = None
         self._pico_active[side] = False
         if require_rearm:
             self._pico_rearm_required[side] = True
@@ -336,23 +333,13 @@ class Revo2PicoVRTeleOpNode(Node):
                 continue
 
             intent = self._pico_intents[side]
-            pressed = intent.is_pressed(message)
             if self._pico_rearm_required[side]:
-                if not pressed:
+                if not intent.is_pressed(message):
                     self._pico_rearm_required[side] = False
-                    self._pico_press_start_monotonic[side] = None
                     intent.reset()
                 self._pico_active[side] = False
                 continue
-            if not pressed:
-                self._pico_press_start_monotonic[side] = None
-                self._pico_active[side] = False
-                continue
-            press_start = self._pico_press_start_monotonic[side]
-            if press_start is None:
-                self._pico_press_start_monotonic[side] = now
-                press_start = now
-            self._pico_active[side] = now - press_start >= PICO_HOLD_DURATION_S
+            self._pico_active[side] = intent.is_active(message)
 
     def _side_active(self, side: HandSide, now: float) -> bool:
         if self.operator_input_source == "pico":

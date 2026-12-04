@@ -1,0 +1,55 @@
+# Right-arm Feetech leader-to-follower mapping for Unitree G1-D / G1-D Plus.
+# NaN placeholders refuse startup until deployment calibration is provided.
+# The top-level key must match the node name (feetech_right_g1d_teleop_node).
+# Arm joint limits are inset by 0.05 rad from URDF bounds to match g1d_driver.
+feetech_right_g1d_teleop_node:
+  ros__parameters:
+    leader_topic: /feetech_bridge/joint_state
+    follower_topic: /robot/right/joint_state
+    activation_topic: /teleop/activation/state
+    control_status_topic: /robot/control/status
+    output_topic: /feetech_teleop/joint_right
+    state_topic: /feetech_teleop/right/state
+
+    leader_joint_names:
+      [leader_right_joint_1, leader_right_joint_2, leader_right_joint_3,
+       leader_right_joint_4, leader_right_joint_5, leader_right_joint_6,
+       leader_right_joint_7, leader_right_gripper_joint]
+    follower_joint_names:
+      [right_shoulder_pitch_joint, right_shoulder_roll_joint,
+       right_shoulder_yaw_joint, right_elbow_joint, right_wrist_roll_joint,
+       right_wrist_pitch_joint, right_wrist_yaw_joint, right_gripper_joint]
+    has_gripper: true
+    joint_directions: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+    # Last scale: 50 degrees of leader travel -> 5.4 radians, saturating.
+    joint_scales: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 6.1879441874]
+    joint_offsets_rad: [.nan, .nan, .nan, .nan, .nan, .nan, .nan, .nan]
+    joint_lower_limits_rad:
+      [-3.0392, -2.2015, -2.568, -0.9972, -1.92222, -1.564429558,
+       -1.564429558, -0.3]
+    joint_upper_limits_rad:
+      [2.6204, 1.5382, 2.568, 2.0444, 1.92222, 1.564429558, 1.564429558, 5.4]
+
+    gripper_max_step_rad: 6.0
+    gripper_max_velocity_rad_s: 20.0
+    gripper_max_acceleration_rad_s2: 120.0
+    gripper_haptic_effort_topic: /feetech_bridge/effort_cmd
+    gripper_close_direction: -1.0
+    gripper_haptic_deadband_rad: 0.25
+    gripper_haptic_stiffness_raw_per_rad: 730.0
+    gripper_haptic_max_effort_raw: 220.0
+
+    mapping_mode: absolute
+    input_timeout_s: 0.1
+    activation_timeout_s: 0.2
+    max_step_rad: 0.15
+    alignment_threshold_rad: 0.1570796327
+    tracking_fallback_threshold_rad: 1.0
+    tracking_fallback_timeout_s: 0.15
+    alignment_max_velocity_rad_s: 0.3
+    alignment_max_acceleration_rad_s2: 1.2
+    tracking_max_velocity_rad_s: 2.0
+    tracking_max_acceleration_rad_s2: 4.5
+    max_command_tracking_error_rad: 0.35
+    tracking_error_timeout_s: 0.5
+    teleop_frequency_hz: 200.0

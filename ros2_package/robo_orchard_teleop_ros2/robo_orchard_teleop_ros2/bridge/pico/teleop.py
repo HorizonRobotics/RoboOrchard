@@ -68,6 +68,7 @@ class ControlState:
     def reset(self):
         self.is_active = False
         self.trigger_intent.reset()
+        self.reset_intent.reset()
         self.initial_vr_pose = None
         self.initial_ee_pose = None
         self.current_joint_state = None
@@ -156,6 +157,7 @@ class VRTeleOp:
 
         if controller_msg.status == 0:
             self.logger.warning(f"Invalid vr message for {self.source_type}")
+            control_state.reset_intent.reset()
             control_state.filtered_target_ee_pose = None
             return Action.INVALID_VR_MSG
 

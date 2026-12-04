@@ -14,11 +14,18 @@
 # implied. See the License for the specific language governing
 # permissions and limitations under the License.
 
-import importlib.util
+import importlib
 import sys
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock, patch
+
+
+class ControlMode:
+    AUTO = "auto"
+    TAKEOVER = "takeover"
+    STOP = "stop"
+    RESETTING = "resetting"
 
 
 class Twist:
@@ -36,6 +43,7 @@ class JointState:
 
 class Node:
     def __init__(self, name, *, parameter_overrides=()):
+        self.node_name = name
         self.parameters = {
             parameter.name: parameter.value
             for parameter in parameter_overrides
@@ -61,7 +69,7 @@ class Node:
         return publisher
 
     def create_subscription(self, message_type, topic, callback, qos):
-        subscription = SimpleNamespace(topic=topic, callback=callback)
+        subscription = SimpleNamespace(topic=topic, callback=callback, qos=qos)
         self.subscriptions.append(subscription)
         return subscription
 
@@ -82,11 +90,11 @@ class Node:
         return self.logger
 
 
-def load_node_module(component):
-    """Load a Hexfellow adapter with isolated ROS stubs, without an SDK."""
+def load_node_module(component, robot="hexfellow"):
+    """Load a chassis/lift Pico VR node with isolated ROS test doubles."""
     modules = {}
     for name, attributes in {
-        "rclpy": {},
+        "rclpy": {"ok": lambda: False, "shutdown": lambda: None},
         "rclpy.node": {
             "Node": Node,
             "ParameterDescriptor": SimpleNamespace,
@@ -97,20 +105,32 @@ def load_node_module(component):
         "sensor_msgs.msg": {"JointState": JointState},
         "robo_orchard_pico_msg_ros2": {},
         "robo_orchard_pico_msg_ros2.msg": {"VRState": SimpleNamespace},
+        "robo_orchard_teleop_msg_ros2": {},
+        "robo_orchard_teleop_msg_ros2.msg": {"ControlMode": ControlMode},
     }.items():
         module = ModuleType(name)
         module.__dict__.update(attributes)
         modules[name] = module
-    path = (
-        Path(__file__).resolve().parents[1]
-        / "robo_orchard_teleop_ros2/robot/hexfellow"
-        / component
-        / "pico_vr.py"
-    )
-    with patch.dict(sys.modules, modules):
-        spec = importlib.util.spec_from_file_location(component, path)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+    package_root = str(Path(__file__).resolve().parents[1])
+    module_name = f"robo_orchard_teleop_ros2.robot.{robot}.{component}.pico_vr"
+    common_name = f"robo_orchard_teleop_ros2.robot.common.{component}.pico_vr"
+    utils_name = "robo_orchard_teleop_ros2.robot.common.pico_utils"
+    sys_path_added = False
+    if package_root not in sys.path:
+        sys.path.insert(0, package_root)
+        sys_path_added = True
+    try:
+        with patch.dict(sys.modules, modules):
+            sys.modules.pop(module_name, None)
+            sys.modules.pop(common_name, None)
+            sys.modules.pop(utils_name, None)
+            module = importlib.import_module(module_name)
+    finally:
+        sys.modules.pop(module_name, None)
+        sys.modules.pop(common_name, None)
+        sys.modules.pop(utils_name, None)
+        if sys_path_added:
+            sys.path.remove(package_root)
     return module
 
 

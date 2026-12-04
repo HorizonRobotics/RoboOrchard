@@ -39,6 +39,9 @@ set(TELEOP_ENTRYPOINTS
   "revo2_pico_vr_teleop|robo_orchard_teleop_ros2.robot.revo2.pico_vr"
   "robotiq_pico_vr_teleop|robo_orchard_teleop_ros2.robot.robotiq.pico_vr"
   "marvin_pico_vr_teleop|robo_orchard_teleop_ros2.robot.marvin.pico_vr"
+  "g1d_pico_vr_teleop|robo_orchard_teleop_ros2.robot.g1d.pico_vr"
+  "g1d_chassis_pico_vr_teleop|robo_orchard_teleop_ros2.robot.g1d.chassis.pico_vr"
+  "g1d_lift_pico_vr_teleop|robo_orchard_teleop_ros2.robot.g1d.lift.pico_vr"
   "teleop_keyboard_node|robo_orchard_teleop_ros2.activation.keyboard")
 foreach(entry IN LISTS TELEOP_ENTRYPOINTS)
   string(REPLACE "|" ";" entry_parts "${entry}")

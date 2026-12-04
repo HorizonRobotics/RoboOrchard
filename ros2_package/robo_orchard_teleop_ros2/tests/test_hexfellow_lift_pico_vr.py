@@ -17,7 +17,7 @@
 from types import SimpleNamespace
 
 import pytest
-from hexfellow_stubs import JointState, load_node_module, vr_state
+from pico_vr_test_helpers import JointState, load_node_module, vr_state
 
 
 @pytest.fixture
@@ -265,3 +265,84 @@ def test_stale_timeout_gates_each_source_at_boundary(timeout, source):
         assert not node._motion_active
     else:
         assert len(node.publishers[0].messages) == count
+
+
+def test_configurable_joint_name_and_positive_axis_sign():
+    node = load_node_module("lift").HexfellowLiftPicoVRTeleOpNode(
+        parameter_overrides=[
+            SimpleNamespace(name="joint_name", value="lift_joint"),
+            SimpleNamespace(name="axis_y_sign", value=1.0),
+            SimpleNamespace(name="max_position", value=0.42),
+        ]
+    )
+    node._on_state(JointState(name=["lift_joint"], position=[0.12]))
+    node._on_vr_state(vr_state(axis_y=1.0))
+    node.time_s += 0.1
+    node._publish_joint_cmd()
+    command = node.publishers[0].messages[-1]
+    assert command.name == ["lift_joint"]
+    assert command.position == pytest.approx([0.12 + 0.08 * 0.1])
+
+
+@pytest.mark.parametrize(
+    "overrides,match",
+    [
+        ({"vr_topic": ""}, "vr_topic"),
+        ({"joint_cmd_topic": ""}, "joint_cmd_topic"),
+        ({"state_topic": " "}, "state_topic"),
+        ({"control_status_topic": " "}, "control_status_topic"),
+        ({"joint_name": " "}, "joint_name"),
+        ({"deadzone": 1.0}, "deadzone"),
+        ({"stale_timeout_s": 0.0}, "stale_timeout_s"),
+        ({"min_position": 0.5, "max_position": 0.2}, "min_position"),
+        ({"position_rate": 0.0}, "position_rate"),
+        ({"target_lead_limit": -0.01}, "target_lead_limit"),
+        ({"axis_y_sign": float("inf")}, "axis_y_sign"),
+    ],
+)
+def test_lift_rejects_invalid_parameter_bounds(overrides, match):
+    with pytest.raises(ValueError, match=match):
+        load_node_module("lift").HexfellowLiftPicoVRTeleOpNode(
+            parameter_overrides=[
+                SimpleNamespace(name=k, value=v) for k, v in overrides.items()
+            ]
+        )
+
+
+def test_non_takeover_modes_suppress_integration_without_preloading_lead(node):
+    status_subs = [
+        sub
+        for sub in node.subscriptions
+        if sub.topic == "/robot/control/status"
+    ]
+    assert len(status_subs) == 1
+    assert status_subs[0].qos == 10
+
+    feedback(node, 0.30)
+    for mode in ("stop", "auto", "resetting"):
+        status_subs[0].callback(SimpleNamespace(data=mode))
+        for _ in range(5):
+            node.time_s += 0.1
+            feedback(node, 0.30)
+            node._on_vr_state(vr_state(axis_y=1.0))
+            node._publish_joint_cmd()
+        assert node.publishers[0].messages == []
+        assert not node._motion_active
+        assert node.target_position == pytest.approx(0.30)
+
+    # Entering TAKEOVER with stick still held starts smoothly from measured
+    # position (single tick step, not preloaded lead_limit).
+    status_subs[0].callback(SimpleNamespace(data="takeover"))
+    node.time_s += 0.1
+    feedback(node, 0.30)
+    node._on_vr_state(vr_state(axis_y=1.0))
+    node._publish_joint_cmd()
+    assert len(node.publishers[0].messages) == 1
+    assert node.publishers[0].messages[-1].position == pytest.approx(
+        [0.30 - 0.08 * 0.1]
+    )
+
+    # Leaving TAKEOVER mid-motion clears _motion_active and snaps target back.
+    status_subs[0].callback(SimpleNamespace(data="stop"))
+    assert not node._motion_active
+    assert node.target_position == pytest.approx(0.30)

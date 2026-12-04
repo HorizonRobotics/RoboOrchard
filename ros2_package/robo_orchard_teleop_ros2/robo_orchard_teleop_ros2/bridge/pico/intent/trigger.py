@@ -1,6 +1,6 @@
 # Project RoboOrchard
 #
-# Copyright (c) 2024-2025 Horizon Robotics. All Rights Reserved.
+# Copyright (c) 2024-2026 Horizon Robotics. All Rights Reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -14,19 +14,26 @@
 # implied. See the License for the specific language governing
 # permissions and limitations under the License.
 
+from collections.abc import Callable
 from dataclasses import dataclass
+from time import monotonic_ns
 from typing import Literal
 
 from robo_orchard_pico_msg_ros2.msg import VRState
 
-__all__ = ["TriggerIntent"]
+__all__ = [
+    "GripperIntent",
+    "LongPressIntent",
+    "PicoActivationIntent",
+    "TriggerIntent",
+]
 
 
 @dataclass
 class ActivationState:
     """Manages the state for a hold-to-run activation logic."""
 
-    # The time when a potential activation press started. None if not pressed.
+    # Local monotonic time (ns) when a potential activation press started.
     press_start_time_ns: int | None = None
 
 
@@ -39,12 +46,15 @@ class LongPressIntent:
         source_type: Literal["all", "left", "right"],
         value_thresh: float = 1.0,
         thresh: float = 2.0,
+        *,
+        clock_ns: Callable[[], int] = monotonic_ns,
     ):
         self.button = button
         self.source_type = source_type
         self.value_thresh = value_thresh
         self.thresh = thresh
         self.thresh_ns = int(thresh * 1e9)
+        self._clock_ns = clock_ns
         self._state = ActivationState()
 
     def _get_button_values(self, msg: VRState) -> tuple[float, float]:
@@ -82,48 +92,30 @@ class LongPressIntent:
         self,
         left_trigger: float,
         right_trigger: float,
-        current_vr_time_ns: int,
+        current_time_ns: int,
     ) -> bool:
         """Determines the activation state based on the hold-to-run logic."""
         is_triggered = self._is_pressed(left_trigger, right_trigger)
 
         if is_triggered:
-            # Trigger is currently being held down.
             if self._state.press_start_time_ns is None:
-                # This is the first frame the trigger is pressed. Record start time.  # noqa: E501
-                self._state.press_start_time_ns = current_vr_time_ns
+                self._state.press_start_time_ns = current_time_ns
 
-            # Check if the hold duration has exceeded the activation threshold.
             elapsed_duration_ns = (
-                current_vr_time_ns - self._state.press_start_time_ns
+                current_time_ns - self._state.press_start_time_ns
             )
-            if elapsed_duration_ns >= self.thresh_ns:
-                # Held long enough. The system is considered active.
-                return True
-            else:
-                # Still holding, but not for long enough yet. Remain inactive.
-                return False
-        else:
-            # Trigger is released. Instantly deactivate and reset the state.
-            self._state.press_start_time_ns = None
-            return False
+            return elapsed_duration_ns >= self.thresh_ns
+
+        self._state.press_start_time_ns = None
+        return False
 
     def is_active(self, msg: VRState) -> bool:
-        """Public method to check if the teleoperation should be active.
-
-        Args:
-            msg: The incoming VRState message.
-
-        Returns:
-            True if the trigger is being held down past the threshold,
-            False otherwise.
-        """
+        """Return True if the control has been held past the threshold."""
         left_trigger, right_trigger = self._get_button_values(msg)
-
         return self._get_active_state(
             left_trigger,
             right_trigger,
-            int(msg.header.stamp.sec) * 10**9 + int(msg.header.stamp.nanosec),
+            int(self._clock_ns()),
         )
 
     def is_pressed(self, msg: VRState) -> bool:

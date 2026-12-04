@@ -64,6 +64,14 @@ def _launch(filename, **overrides):
                 "hexfellow_lift_pico_vr_teleop",
             ],
         ),
+        (
+            "g1d_pico_teleop.launch.py",
+            [
+                "g1d_pico_vr_teleop",
+                "g1d_chassis_pico_vr_teleop",
+                "g1d_lift_pico_vr_teleop",
+            ],
+        ),
     ],
 )
 @pytest.mark.parametrize("frequency", [None, "60.0", "90.0"])

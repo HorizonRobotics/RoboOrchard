@@ -10,17 +10,19 @@ or Wuji gloves. The package also provides teleoperation input for DAgger.
   `/feetech_bridge/joint_state` via `feetech_bridge_node` and map each arm's
   joints to follower commands via `feetech_joint_teleop_node`.
 - **Pico VR** — control arm poses and grippers; use the controller sticks
-  for Hexfellow chassis motion and lift position.
+  for Hexfellow or Unitree G1-D chassis motion and lift position.
 - **Wuji glove** — control Wuji Hand1 or Wuji Hand2.
 
-| Robot | Aloha | Pico VR | Wuji glove |
-| --- | :---: | :---: | :---: |
-| Piper | ✅ | ✅ | — |
-| Marvin | — | ✅ | — |
-| Franka FR3 | — | ✅ | — |
-| Hexfellow chassis/lift | — | ✅ | — |
-| Wuji Hand1 / Wuji Hand2 | — | — | ✅ |
-| Marvin + Wuji Hand1 / Wuji Hand2 | — | ✅ | ✅ |
+| Robot | Aloha | Feetech | Pico VR | Wuji glove |
+| --- | :---: | :---: | :---: | :---: |
+| Piper | ✅ | — | ✅ | — |
+| Marvin | — | — | ✅ | — |
+| Franka FR3 | — | — | ✅ | — |
+| Unitree G1-D | — | ✅ | ✅ | — |
+| Unitree G1-D Plus | — | ✅ | ✅ | — |
+| Hexfellow chassis/lift | — | — | ✅ | — |
+| Wuji Hand1 / Wuji Hand2 | — | — | — | ✅ |
+| Marvin + Wuji Hand1 / Wuji Hand2 | — | — | ✅ | ✅ |
 
 ## Requirements
 
@@ -47,6 +49,7 @@ Install the additional official dependencies for your devices:
 | Piper | [Piper driver and SDK](../robo_orchard_piper_ros2/README.md) |
 | Marvin | [Marvin control and kinematics SDKs](../robo_orchard_marvin_ros2/README.md) |
 | Franka FR3 | [`libfranka` and `franka_ros2`](../robo_orchard_franka_ros2/README.md#dependencies) |
+| Unitree G1-D / G1-D Plus | [Unitree SDK2 and G1-D driver](../robo_orchard_g1d_ros2/README.md) |
 | Hexfellow chassis/lift | `hex_bridge`, `hex_device_msgs`, `hex_device_ros_wrapper` |
 | Wuji Hand1 | [`wujihand_bringup`](https://github.com/wuji-technology/wujihandros2) |
 | Wuji Hand2 | [Wuji SDK C 2026.10.26](../robo_orchard_wuji2_ros2/README.md) |
@@ -94,6 +97,28 @@ offsets and limits before startup:
   gripper servo ID in `friction_assist_servo_ids`), and set
   `gripper_close_direction` to `-1.0` if closing decreases the follower gripper
   coordinate (for example `5.4 -> 0.0`) or `+1.0` if closing increases it.
+
+For Unitree G1-D and G1-D Plus teleoperation:
+- **G1-D Plus** (`has_gripper:=true has_head:=true`): copy
+  [config/feetech_g1d_left_teleop.example.yaml](config/feetech_g1d_left_teleop.example.yaml),
+  [config/feetech_g1d_right_teleop.example.yaml](config/feetech_g1d_right_teleop.example.yaml),
+  and [config/g1d_feetech_control_manager.example.yaml](config/g1d_feetech_control_manager.example.yaml)
+  for [launch/g1d_feetech_teleop.launch.py](launch/g1d_feetech_teleop.launch.py),
+  or copy [config/g1d_pico_control_manager.example.yaml](config/g1d_pico_control_manager.example.yaml)
+  and launch [launch/g1d_pico_teleop.launch.py](launch/g1d_pico_teleop.launch.py)
+  for Pico VR control of dual 8-DoF arms + Dex1 grippers, chassis, and lift.
+- **G1-D** (`has_gripper:=false has_head:=false release_motion_mode:=true`):
+  drive 7-DoF flange-only arms via either launch (pairing external hands
+  separately); for Feetech, set `has_gripper: false` and trim the 8-element
+  `leader_joint_names`, `follower_joint_names`, `joint_directions`,
+  `joint_scales`, `joint_offsets_rad`, and `joint_*_limits_rad` arrays to the
+  first 7 arm joints. Pass `start_driver:=false` when `g1d_driver.launch.py`
+  runs standalone.
+- **Waist & head power**: `auto_enable_waist` and `auto_enable_head` default to
+  `false` so the torso and head remain unpowered at startup rather than snapping
+  to a target; pass `auto_enable_waist:=true` / `auto_enable_head:=true` (or
+  call `/robot/waist/enable_ctrl` and `/robot/head/enable_ctrl`) once positioned
+  when rigid holding is desired.
 
 For BrainCo Revo2 dexterous hands, run `revo2_pico_vr_teleop` alongside
 [robo_orchard_revo2_ros2](../robo_orchard_revo2_ros2/README.md) (`revo2_driver`

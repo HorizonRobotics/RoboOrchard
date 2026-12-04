@@ -91,9 +91,13 @@ class _ResetIntent:
     def __init__(self, source_type, thresh=0.0):
         self.source_type = source_type
         self.thresh = thresh
+        self.reset_calls = 0
 
     def should_reset(self, _msg):
         return False
+
+    def reset(self):
+        self.reset_calls += 1
 
 
 class _ResetNowIntent(_ResetIntent):
@@ -661,6 +665,27 @@ def test_ik_failure_yields_no_command_and_no_second_solve():
     assert result.solution is None
     assert len(_IkOptimizer.last_solve_poses) == 1
     assert _IkOptimizer.last_solve_orientation_modes == ["all"]
+
+
+def test_invalid_vr_and_session_reset_clear_reset_intent():
+    reset_intent = _ResetIntent("X")
+    teleop = VRTeleOp(
+        source_type="left",
+        urdf_path="robot.urdf",
+        base_link_name="base_link",
+        ee_link_name="link6",
+        trigger_intent=_LongPressIntent("left"),
+        reset_intent=reset_intent,
+    )
+    invalid = _VRState(
+        left_controller=_Controller(status=0, pose=_make_pose()),
+        right_controller=_Controller(status=0, pose=_make_pose()),
+    )
+    assert teleop.update_vr_state(invalid) == Action.INVALID_VR_MSG
+    assert reset_intent.reset_calls == 1
+
+    teleop.reset_session(require_rearm=True)
+    assert reset_intent.reset_calls == 2
 
 
 if __name__ == "__main__":

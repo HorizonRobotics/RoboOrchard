@@ -16,7 +16,6 @@
 
 import math
 import os
-from enum import Enum, unique
 from typing import Literal
 
 import rclpy
@@ -42,6 +41,7 @@ from robo_orchard_teleop_ros2.bridge.pico.teleop import (
     TeleOpResult,
     VRTeleOp,
 )
+from robo_orchard_teleop_ros2.robot.common.pico_utils import ArmEngageState
 
 JOINT_NAMES = [f"joint{index}" for index in range(1, 7)] + ["gripper"]
 
@@ -77,19 +77,6 @@ PIPER_MAX_GRIPPER_OPENING_M = 0.1
 def _trigger_to_gripper_position(trigger: float) -> float:
     """Map a VR trigger value to Piper gripper opening in metres."""
     return (1.0 - trigger) * PIPER_MAX_GRIPPER_OPENING_M
-
-
-@unique
-class ArmEngageState(Enum):
-    """Per-side match-before-engage handoff state machine states."""
-
-    DEACTIVE = "DEACTIVE"
-    WAITING_FOR_MATCH = "WAITING_FOR_MATCH"
-    ACTIVE = "ACTIVE"
-    ARM_RESETTING = "ARM_RESETTING"
-    """The Manager reset is in-flight. VR output is suppressed and new
-    VRState events are ignored until the chain resolves to DEACTIVE. The
-    shared teleop state then requires a gripper release before re-engaging."""
 
 
 class PiperPicoVRTeleOpNode(Node):
