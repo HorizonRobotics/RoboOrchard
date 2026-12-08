@@ -133,3 +133,61 @@ def test_the_same_topic_may_feed_two_keys():
     )
 
     assert len(config.channels) == 2
+
+
+def test_image_channel_transport_encoding_defaults_and_jpeg():
+    default_ch = ImageChannel(server_input_key="cam", topic="/cam/image")
+    assert default_ch.transport_encoding == "npy"
+    assert default_ch.jpeg_quality == 95
+
+    jpeg_ch = ImageChannel(
+        server_input_key="cam",
+        topic="/cam/image/compressed",
+        msg_type="sensor_msgs/msg/CompressedImage",
+        transport_encoding="jpeg",
+        jpeg_quality=85,
+    )
+    assert jpeg_ch.transport_encoding == "jpeg"
+    assert jpeg_ch.jpeg_quality == 85
+
+    with pytest.raises(ValidationError):
+        ImageChannel(
+            server_input_key="cam",
+            topic="/cam/image",
+            transport_encoding="png",
+        )
+
+    with pytest.raises(ValidationError):
+        ImageChannel(
+            server_input_key="cam",
+            topic="/cam/image",
+            transport_encoding="jpeg",
+            jpeg_quality=0,
+        )
+
+
+def test_observation_config_timestamp_channel_validation():
+    cfg = ObservationConfig(
+        channels=[
+            ImageChannel(server_input_key="cam", topic="/cam/image"),
+        ],
+        timestamp_channel="cam",
+    )
+    assert cfg.timestamp_channel == "cam"
+
+    with pytest.raises(ValidationError, match="timestamp_channel"):
+        ObservationConfig(
+            channels=[
+                ImageChannel(server_input_key="cam", topic="/cam/image"),
+            ],
+            timestamp_channel="missing_key",
+        )
+
+    with pytest.raises(ValidationError, match="reserved"):
+        ObservationConfig(
+            channels=[
+                ImageChannel(
+                    server_input_key="timestamp_ns", topic="/cam/image"
+                ),
+            ],
+        )

@@ -44,9 +44,11 @@ Migration: change explicit pose-channel and Manager `msg_type` values from
 with Deploy. The channel `kind`, model field names and HTTP payload stay the
 same. Default `msg_type` selection uses Path automatically.
 
-The reference timestamp remains local to the exact inference request, including
-asynchronous stitching, pending handovers, and stale-response rejection. No
-timestamp, header, or metadata is added to the model-service HTTP payload.
+The pose reference timestamp remains local to the exact inference request,
+including asynchronous stitching, pending handovers, and stale-response
+rejection. Unless `observation_config.timestamp_channel` is explicitly
+configured (which sends `timestamp_ns`), no timestamp, header, or metadata is
+added to the model-service HTTP payload.
 
 `control_config.control_frequency` is the input-sampling and execution
 frequency, **25 Hz by default**. Set `200.0` explicitly for models sampled at
@@ -158,12 +160,13 @@ from topic strings or add model-specific aliases. Piper drivers expose a
 names are used directly. Keep command-channel `joint_names` aligned with
 the receiving driver and with the server's existing output-array order.
 
-Images, camera-info arrays, and RTC remaining-action arrays retain their
-existing field names and NumPy file encoding. `instruction`, `delay_horizon`,
-response action arrays, and inference/stitching behavior are unchanged.
-Requests containing only joint observations do not require a binary file.
-RTC keys must not overlap observation keys, other RTC keys, or the reserved
-`instruction`/`delay_horizon` fields. Invalid bindings fail at configuration
+Images (default `"npy"`, or optional `"jpeg"`), camera-info arrays, and RTC
+remaining-action arrays retain their existing field names. `instruction`,
+`delay_horizon`, optional `timestamp_ns`, response action arrays, and
+inference/stitching behavior are unchanged. Requests containing only joint
+observations do not require a binary file. RTC keys must not overlap
+observation keys, other RTC keys, or the reserved
+`instruction`/`delay_horizon`/`timestamp_ns` fields. Invalid bindings fail at configuration
 load rather than overwriting an observation during request assembly.
 
 ### Model-service compatibility
@@ -203,3 +206,8 @@ Short tails of one to three control steps use the same solver and keep
 their requested starting index. The solver has its own integration grid;
 there is no four-action-sample requirement and no need to move the start
 backwards or skip stitching solely because the tail is short.
+
+## Optional Observation Transport & Timestamp Fields
+
+- `observation_config.channels[*].transport_encoding`: `"npy"` (default) or `"jpeg"` (with `jpeg_quality` in `[1, 100]`, default `95`) for `image` channels. JPEG encoding reduces payload size and server decode latency for color images; keep `"npy"` for depth images.
+- `observation_config.timestamp_channel`: optional `server_input_key` of an observation channel whose header timestamp is sent as `timestamp_ns` in the multipart request for server-side alignment.

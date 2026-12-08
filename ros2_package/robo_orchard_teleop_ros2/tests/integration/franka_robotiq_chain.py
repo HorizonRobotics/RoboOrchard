@@ -38,7 +38,6 @@ from rclpy.parameter import Parameter
 from sensor_msgs.msg import JointState
 from std_srvs.srv import Trigger
 
-from robo_orchard_control_manager_ros2.node import ControlManagerNode
 from robo_orchard_pico_msg_ros2.msg import VRState
 from robo_orchard_teleop_ros2.engagement import EngagementNode
 from robo_orchard_teleop_ros2.robot.franka.pico_vr import (
@@ -117,16 +116,20 @@ def main() -> None:
             ]
         )
         cleanup.callback(stop_process, process)
-        rclpy.init(
-            args=[
+        manager_proc = subprocess.Popen(
+            [
+                "ros2",
+                "run",
+                "robo_orchard_control_manager_ros2",
+                "control_manager_node",
                 "--ros-args",
                 "-p",
-                f"control_manager_node:config_file:={manager_path}",
+                f"config_file:={manager_path}",
             ]
         )
+        cleanup.callback(stop_process, manager_proc)
+        rclpy.init()
         cleanup.callback(rclpy.shutdown)
-        manager_node = ControlManagerNode()
-        cleanup.callback(manager_node.destroy_node)
         arm = FrankaPicoVRTeleOpNode(
             namespace="/smoke/arm",
             cli_args=["--ros-args", "-r", "vr_state:=/pico_bridge/vr_state"],
@@ -167,7 +170,7 @@ def main() -> None:
         cleanup.callback(harness.destroy_node)
         executor = SingleThreadedExecutor()
         cleanup.callback(executor.shutdown)
-        for node in (arm, hand, gate, manager_node, harness):
+        for node in (arm, hand, gate, harness):
             executor.add_node(node)
         vr_pub = harness.create_publisher(VRState, "/pico_bridge/vr_state", 1)
         joint_pub = harness.create_publisher(JointState, "/smoke/joints", 1)

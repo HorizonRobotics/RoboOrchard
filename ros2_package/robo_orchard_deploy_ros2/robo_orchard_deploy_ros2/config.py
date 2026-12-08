@@ -73,7 +73,7 @@ class ObsChannelBase(BaseModel):
 
 
 class ImageChannel(ObsChannelBase):
-    """An image topic decoded through cv_bridge."""
+    """An image topic decoded through cv_bridge or transported as JPEG."""
 
     kind: Literal["image"] = "image"
     msg_type: str = Field(
@@ -83,6 +83,22 @@ class ImageChannel(ObsChannelBase):
     encoding: str = Field(
         default="bgr8",
         description="cv_bridge desired_encoding. Depth uses 'passthrough'.",
+    )
+    transport_encoding: Literal["npy", "jpeg"] = Field(
+        default="npy",
+        description=(
+            "Wire format sent to the model server. 'npy' preserves legacy "
+            "uncompressed NumPy arrays; 'jpeg' sends JPEG bytes."
+        ),
+    )
+    jpeg_quality: int = Field(
+        default=95,
+        ge=1,
+        le=100,
+        description=(
+            "JPEG compression quality (1-100) used when re-encoding raw "
+            "Image messages with transport_encoding='jpeg'."
+        ),
     )
 
 
@@ -134,15 +150,22 @@ class ObservationConfig(BaseModel):
         default=1,
         description="ApproximateTimeSynchronizer queue size.",
     )
+    timestamp_channel: str | None = Field(
+        default=None,
+        description=(
+            "Optional server_input_key whose ROS header stamp is sent as "
+            "'timestamp_ns' (integer nanoseconds) and validated on round-trip."
+        ),
+    )
 
     @model_validator(mode="after")
     def _validate_server_input_keys(self) -> "ObservationConfig":
+        reserved_keys = {"instruction", "delay_horizon", "timestamp_ns"}
         for channel in self.channels:
-            if isinstance(channel, JointStateChannel) and (
-                channel.server_input_key in {"instruction", "delay_horizon"}
-            ):
+            if channel.server_input_key in reserved_keys:
                 raise ValueError(
-                    "Joint observation key conflicts with a request form field"
+                    f"Observation key '{channel.server_input_key}' conflicts "
+                    "with a reserved request form field."
                 )
         keys = [channel.server_input_key for channel in self.channels]
         duplicated = sorted({key for key in keys if keys.count(key) > 1})
@@ -150,6 +173,14 @@ class ObservationConfig(BaseModel):
             raise ValueError(
                 f"Duplicated server_input_key {duplicated}. Each channel "
                 f"must map to a distinct model server request field."
+            )
+        if (
+            self.timestamp_channel is not None
+            and self.timestamp_channel not in keys
+        ):
+            raise ValueError(
+                f"timestamp_channel '{self.timestamp_channel}' does not match "
+                f"any configured channel key {keys}."
             )
         return self
 
@@ -369,7 +400,7 @@ class DeployConfig(BaseModel):
         keys = {
             channel.server_input_key
             for channel in self.observation_config.channels
-        } | {"instruction", "delay_horizon"}
+        } | {"instruction", "delay_horizon", "timestamp_ns"}
         for channel in self.control_config.channels:
             if not isinstance(channel, JointCommandChannel):
                 continue

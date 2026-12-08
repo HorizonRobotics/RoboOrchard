@@ -62,9 +62,10 @@ supports:
   The configured `frame_id` names the reference body frame at the original
   observation timestamp. Every Path retains that request's reference stamp:
   the latest ROS message header stamp in the approximately synchronized
-  snapshot (an approximate common acquisition reference). Timestamp context
-  stays local to the request/chunk, including async pending handovers; it
-  never changes HTTP payloads. The inner pose stamp is the observation time
+  snapshot (an approximate common acquisition reference). Pose reference-timestamp context
+  stays local to the request/chunk, including async pending handovers;
+  explicit `observation_config.timestamp_channel` optionally forwards
+  `timestamp_ns` in the HTTP multipart payload. The inner pose stamp is the observation time
   plus `(original_row_index + 1) / control_frequency`, rounded to nanoseconds.
   Both headers name the body frame at observation time. Inner sample times
   determine velocity differences, not coordinate references or a new schedule.
@@ -94,14 +95,16 @@ they do not make the channel a velocity-control or force-control interface.
 
 ## Ownership by Module
 
-- `config.py` defines channel schemas and validates configuration contracts.
-- `topic_manager.py` resolves ROS 2 message classes and creates topic I/O.
-- `codec.py` converts observation messages into arrays or paired joint names
-  and positions.
-- `obs_manager.py` subscribes, synchronizes, and snapshots observations.
-- `model_request.py` owns model-service request and response transport.
-- `action_exec.py` validates action sequences and publishes control messages.
-- `node/sync_node.py` and `node/async_node.py` orchestrate scheduling and node
+- `config.py` and `src/config.cpp` define channel schemas and validate
+  configuration contracts.
+- `src/obs_manager.cpp` subscribes, synchronizes (`approx_time_sync.hpp`),
+  decodes/encodes (NPY/JPEG/JSON), and snapshots observations.
+- `src/model_request.cpp` owns model-service HTTP multipart request and
+  response transport.
+- `src/action_exec.cpp`, `src/command_limiter.cpp`, and
+  `src/trajectory_stitcher.cpp` validate action sequences, apply step limiting
+  and OSQP trajectory stitching, and publish control messages.
+- `src/sync_node.cpp` and `src/async_node.cpp` orchestrate scheduling and node
   lifecycle without adding embodiment-specific conversions.
 
 ## Invariants
@@ -121,3 +124,8 @@ they do not make the channel a velocity-control or force-control interface.
   and target freshness/command timeout.
 - Preserve the separation between model transport, ROS 2 transport, and robot
   control semantics.
+
+## C++ Runtime & Transport Notes
+
+- `sync_node` and `async_node` are implemented in C++ (`src/sync_node.cpp`, `src/async_node.cpp`) using `config.cpp`, `obs_manager.cpp`, `model_request.cpp`, `action_exec.cpp`, and `trajectory_stitcher.cpp` (OSQP v1.x).
+- Image channels support `transport_encoding` (`"npy"` or `"jpeg"` with `jpeg_quality`), and `observation_config.timestamp_channel` optionally forwards `timestamp_ns` in the inference request.

@@ -23,6 +23,9 @@ RUN apt install -y \
     clang \
     libclang-dev \
     libeigen3-dev \
+    nlohmann-json3-dev \
+    libyaml-cpp-dev \
+    libcurl4-openssl-dev \
     pybind11-dev \
     python3-dev \
     unzip \
@@ -33,6 +36,14 @@ RUN apt install -y \
     ros-$ROS_DISTRO-realsense2* \
     ros-$ROS_DISTRO-rosbridge-server \
     && rm -rf /var/lib/apt/lists/*
+
+# Build OSQP v1.0.0 from source for C++ TrajectoryStitcher (Ubuntu 22.04 apt only ships 0.6.x).
+RUN git clone --depth 1 --branch v1.0.0 https://github.com/osqp/osqp.git /tmp/osqp && \
+    cmake -S /tmp/osqp -B /tmp/osqp/build -DCMAKE_BUILD_TYPE=Release -DOSQP_BUILD_UNITTESTS=OFF -DOSQP_BUILD_DEMO_EXE=OFF && \
+    cmake --build /tmp/osqp/build -j"$(nproc)" && \
+    cmake --install /tmp/osqp/build && \
+    ldconfig && \
+    rm -rf /tmp/osqp
 
 # Build prerequisites for the external Pico and Hexfellow packages (amd64).
 ARG RUST_VERSION=1.99.0
