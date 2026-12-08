@@ -16,10 +16,17 @@
 
 import importlib
 import math
+import runpy
 import sys
+from pathlib import Path
 from types import ModuleType, SimpleNamespace
+from xml.etree import ElementTree
 
 import pytest
+import setuptools
+import yaml
+
+PACKAGE_DIR = Path(__file__).resolve().parents[1]
 
 
 def vector(x=0.0, y=0.0, z=0.0):
@@ -64,6 +71,7 @@ def ros(monkeypatch):
         overrides = {}
 
         def __init__(self, name):
+            self.node_name = name
             self.parameters = {}
             self.subscriptions = []
             self.messages = []
@@ -115,7 +123,7 @@ def ros(monkeypatch):
         module = ModuleType(name)
         vars(module).update(attributes)
         monkeypatch.setitem(sys.modules, name, module)
-    name = "robo_orchard_hexfellow_ros2.node"
+    name = "robo_orchard_chassis_ros2.node"
     monkeypatch.delitem(sys.modules, name, raising=False)
     module = importlib.import_module(name)
     monkeypatch.setattr(module.time, "monotonic", lambda: 40.0)
@@ -124,7 +132,7 @@ def ros(monkeypatch):
 
 
 def make_ready(module):
-    node = module.HexFellowTrackerNode()
+    node = module.ChassisTrackerNode()
     node._mode(SimpleNamespace(data="auto"))
     node._status(SimpleNamespace(data="enabled"))
     observation = pose()
@@ -143,6 +151,7 @@ def make_ready(module):
 def test_node_defaults_and_auto_output_only_planar(ros):
     module, _ = ros
     node = make_ready(module)
+    assert node.node_name == "chassis_tracker"
     assert node.output_topic == "/chassis/cmd_vel"
     assert node.parameters["control_rate"] == 100.0
     assert "target_rate" not in node.parameters
@@ -153,6 +162,12 @@ def test_node_defaults_and_auto_output_only_planar(ros):
     assert 0 < command.linear.x <= 0.3
     assert command.linear.y == command.linear.z == 0
     assert command.angular.x == command.angular.y == 0
+
+
+def test_custom_node_name_for_subclasses(ros):
+    module, _ = ros
+    node = module.ChassisTrackerNode(node_name="custom_tracker")
+    assert node.node_name == "custom_tracker"
 
 
 def test_pose_sample_time_reaches_tracker_and_callbacks(ros):
@@ -224,7 +239,7 @@ def test_invalid_odometry_clears_history_and_stop(ros):
 
 def test_teleop_passthrough_without_inference_and_no_timer_overwrite(ros):
     module, _ = ros
-    node = module.HexFellowTrackerNode()
+    node = module.ChassisTrackerNode()
     node._mode(SimpleNamespace(data="takeover"))
     command = Twist()
     command.linear = vector(0.1, 0.2, 0.3)
@@ -268,14 +283,14 @@ def test_bad_node_parameters(ros, parameters):
     module, fake_node = ros
     fake_node.overrides = parameters
     with pytest.raises(ValueError):
-        module.HexFellowTrackerNode()
+        module.ChassisTrackerNode()
 
 
 def test_main_stops_on_executor_error(ros, monkeypatch):
     module, _ = ros
     node = make_ready(module)
     node._target(target())
-    monkeypatch.setattr(module, "HexFellowTrackerNode", lambda: node)
+    monkeypatch.setattr(module, "ChassisTrackerNode", lambda: node)
 
     def error(_node):
         raise RuntimeError("executor failure")
@@ -286,3 +301,40 @@ def test_main_stops_on_executor_error(ros, monkeypatch):
     assert node.destroyed
     assert node.tracker.goal is None
     assert node.messages[-1].linear.x == 0
+
+
+def test_package_metadata_and_default_config(monkeypatch, ros):
+    module, _ = ros
+    node = module.ChassisTrackerNode()
+    params = yaml.safe_load((PACKAGE_DIR / "config/tracker.yaml").read_text())[
+        "chassis_tracker"
+    ]["ros__parameters"]
+    assert params == node.parameters
+
+    captured = {}
+    monkeypatch.chdir(PACKAGE_DIR)
+    monkeypatch.setattr(
+        setuptools, "setup", lambda **kwargs: captured.update(kwargs)
+    )
+    runpy.run_path(str(PACKAGE_DIR / "setup.py"))
+    data = dict(captured["data_files"])
+    prefix = "share/robo_orchard_chassis_ros2"
+    assert set(data[f"{prefix}/config"]) == {"config/tracker.yaml"}
+    assert captured["entry_points"] == {
+        "console_scripts": [
+            "chassis_tracker = robo_orchard_chassis_ros2.node:main"
+        ]
+    }
+    dependencies = {
+        child.text
+        for child in ElementTree.parse(PACKAGE_DIR / "package.xml").findall(
+            "exec_depend"
+        )
+    }
+    assert dependencies == {
+        "rclpy",
+        "geometry_msgs",
+        "nav_msgs",
+        "robo_orchard_teleop_msg_ros2",
+        "robo_orchard_deploy_msg_ros2",
+    }

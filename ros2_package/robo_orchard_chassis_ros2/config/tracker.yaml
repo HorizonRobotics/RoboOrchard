@@ -1,0 +1,22 @@
+chassis_tracker:
+  ros__parameters:
+    target_topic: /robot/chassis/pose_target
+    teleop_topic: /robot/chassis/teleop_cmd_vel
+    output_topic: /chassis/cmd_vel
+    odom_topic: /chassis/odom
+    mode_topic: /robot/control/status
+    inference_status_topic: /robot/inference_service/status
+    odom_frame: odom
+    body_frame: base_link
+    control_rate: 100.0  # Hz
+    history_duration: 35.0  # s
+    command_timeout: 0.5  # s
+    odom_timeout: 0.5  # s
+    status_timeout: 3.0  # s
+    max_linear_speed: 0.3  # m/s
+    max_angular_speed: 0.3  # rad/s
+    longitudinal_gain: 2.0  # 1/s
+    lateral_gain: 4.0  # rad/(m*s)
+    heading_gain: 4.0  # 1/s
+    reset_distance: 1.0  # m
+    reset_angle: 1.0  # rad

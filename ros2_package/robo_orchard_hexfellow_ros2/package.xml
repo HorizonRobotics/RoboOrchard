@@ -12,11 +12,8 @@
   <exec_depend>hex_device_ros_wrapper</exec_depend>
   <exec_depend>hex_bridge</exec_depend>
   <exec_depend>hex_device_msgs</exec_depend>
+  <exec_depend>robo_orchard_chassis_ros2</exec_depend>
   <exec_depend>robo_orchard_teleop_ros2</exec_depend>
-  <exec_depend>geometry_msgs</exec_depend>
-  <exec_depend>nav_msgs</exec_depend>
-  <exec_depend>robo_orchard_teleop_msg_ros2</exec_depend>
-  <exec_depend>robo_orchard_deploy_msg_ros2</exec_depend>
   <test_depend>python3-pytest</test_depend>
   <test_depend>python3-yaml</test_depend>
   <export><build_type>ament_python</build_type></export>

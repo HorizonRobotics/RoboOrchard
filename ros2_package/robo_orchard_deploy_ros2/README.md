@@ -74,8 +74,9 @@ axes, or implement robot control. The previous `TwistCommandChannel` and
 `pose_to_twist` helper are removed; direct velocity model outputs are no longer
 a Deploy channel. Control Manager's Twist routing and teleoperation are
 unaffected. Use a downstream pose-tracking controller for velocity-driven
-hardware. The optional [HexFellow adapter](../robo_orchard_hexfellow_ros2/)
-provides this controller and launches the official chassis/lift drivers:
+hardware, such as [robo_orchard_chassis_ros2](../robo_orchard_chassis_ros2/).
+The optional [HexFellow adapter](../robo_orchard_hexfellow_ros2/)
+wraps that controller alongside the official HexFellow chassis/lift drivers:
 `mobile_traj` → Deploy single-pose `Path` → Control Manager → tracker → official
 driver `Twist`. It does not change model HTTP or add a shared start-time
 protocol; the tracker uses odometry at the original observation stamp.

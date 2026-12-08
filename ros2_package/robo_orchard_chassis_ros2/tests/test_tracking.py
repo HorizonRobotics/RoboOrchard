@@ -18,7 +18,7 @@ import math
 
 import pytest
 
-from robo_orchard_hexfellow_ros2.tracking import (
+from robo_orchard_chassis_ros2.tracking import (
     OdomHistory,
     Pose2,
     Settings,

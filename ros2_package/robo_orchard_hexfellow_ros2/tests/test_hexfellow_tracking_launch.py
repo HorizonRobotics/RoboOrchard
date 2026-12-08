@@ -314,6 +314,7 @@ def test_installation_includes_launches_configs_and_one_way_dependencies(
         "hex_bridge",
         "hex_device_msgs",
         "hex_device_ros_wrapper",
+        "robo_orchard_chassis_ros2",
         "robo_orchard_teleop_ros2",
     } <= dependencies
     legacy = {

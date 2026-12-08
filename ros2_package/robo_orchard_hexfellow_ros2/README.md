@@ -4,8 +4,11 @@ Optional ROS 2 Humble package; legacy teleop and official driver launches do
 not need it. It converts **one** observation-relative target in a `nav_msgs/Path`
 containing exactly one `PoseStamped` at a time to feedback `Twist` commands
 for the official HexFellow driver.
-It does not replace the driver, use a motor SDK, schedule a trajectory, or
-add control modes. Control Manager remains the authority for routing.
+It delegates planar pose tracking and Twist multiplexing to
+[`robo_orchard_chassis_ros2`](../robo_orchard_chassis_ros2/) while wrapping
+the official HexFellow chassis/lift bringup. It does not replace the driver,
+use a motor SDK, schedule a trajectory, or add control modes. Control
+Manager remains the authority for routing.
 
 When enabled this node must be the **only publisher** to the driver's
 `/chassis/cmd_vel`. Wire the manager's autonomous Path output to `target_topic`
@@ -243,6 +246,6 @@ and `control_rate` (100Hz) are ROS parameters.
 Run focused non-hardware tests:
 
 ```bash
-PYTHONPATH=ros2_package/robo_orchard_hexfellow_ros2 \
+PYTHONPATH=ros2_package/robo_orchard_chassis_ros2:ros2_package/robo_orchard_hexfellow_ros2 \
   python -m pytest ros2_package/robo_orchard_hexfellow_ros2/tests
 ```
