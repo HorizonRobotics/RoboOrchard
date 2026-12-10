@@ -52,6 +52,15 @@ class _LaunchConfiguration:
     def __init__(self, name):
         self.name = name
 
+    def perform(self, context):
+        return context[self.name]
+
+
+class _OpaqueFunction:
+    def __init__(self, function, args=()):
+        self.function = function
+        self.args = args
+
 
 class _PathJoinSubstitution:
     def __init__(self, substitutions):
@@ -80,6 +89,7 @@ def _load_module(launch_path=LAUNCH_PATH):
     launch_actions = types.ModuleType("launch.actions")
     launch_actions.DeclareLaunchArgument = _DeclareLaunchArgument
     launch_actions.IncludeLaunchDescription = _IncludeLaunchDescription
+    launch_actions.OpaqueFunction = _OpaqueFunction
     launch_sources = types.ModuleType("launch.launch_description_sources")
     launch_sources.PythonLaunchDescriptionSource = (
         _PythonLaunchDescriptionSource
@@ -135,6 +145,22 @@ def _load_module(launch_path=LAUNCH_PATH):
     return module
 
 
+def _expand_entities(description, **overrides):
+    context = {
+        entity.name: entity.default_value
+        for entity in description.entities
+        if isinstance(entity, _DeclareLaunchArgument)
+    }
+    context.update(overrides)
+    expanded = []
+    for entity in description.entities:
+        if isinstance(entity, _OpaqueFunction):
+            expanded.extend(entity.function(context, *entity.args))
+        else:
+            expanded.append(entity)
+    return expanded
+
+
 @pytest.mark.parametrize(
     "launch_name",
     [
@@ -180,7 +206,7 @@ def test_all_piper_launches_share_each_sides_joint_names(launch_name):
         ).generate_launch_description()
     drivers = [
         entity
-        for entity in description.entities
+        for entity in _expand_entities(description)
         if isinstance(entity, _Node)
         and entity.kwargs["package"] == "robo_orchard_piper_ros2"
     ]
@@ -233,7 +259,9 @@ def test_launch_starts_bridge_teleop_and_both_arm_controllers():
     description = module.generate_launch_description()
 
     nodes = [
-        entity for entity in description.entities if isinstance(entity, _Node)
+        entity
+        for entity in _expand_entities(description)
+        if isinstance(entity, _Node)
     ]
     names = [node.kwargs["name"] for node in nodes]
 
@@ -262,8 +290,35 @@ def test_launch_wires_reset_joint_position_to_controllers():
     module = _load_module()
 
     description = module.generate_launch_description()
+    arguments = {
+        entity.name: entity
+        for entity in description.entities
+        if isinstance(entity, _DeclareLaunchArgument)
+    }
+    assert arguments["left_reset_joint_position"].default_value == ""
+    assert arguments["right_reset_joint_position"].default_value == ""
+    default_nodes = [
+        entity
+        for entity in _expand_entities(description)
+        if isinstance(entity, _Node)
+    ]
+    for name in (
+        "robot_left_single_controller",
+        "robot_right_single_controller",
+    ):
+        controller = next(
+            node for node in default_nodes if node.kwargs["name"] == name
+        )
+        assert "reset_joint_position" not in controller.kwargs["parameters"][0]
+
     nodes = [
-        entity for entity in description.entities if isinstance(entity, _Node)
+        entity
+        for entity in _expand_entities(
+            description,
+            left_reset_joint_position="[0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]",
+            right_reset_joint_position="[0.2, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]",
+        )
+        if isinstance(entity, _Node)
     ]
     left = next(
         node
@@ -290,7 +345,9 @@ def test_launch_routes_pico_override_through_control_manager():
 
     description = module.generate_launch_description()
     nodes = [
-        entity for entity in description.entities if isinstance(entity, _Node)
+        entity
+        for entity in _expand_entities(description)
+        if isinstance(entity, _Node)
     ]
     teleop_node = next(
         node for node in nodes if node.kwargs["name"] == "piper_pico_vr_teleop"
@@ -351,7 +408,9 @@ def test_launch_routes_arm_feedback_to_puppet_topics():
 
     description = module.generate_launch_description()
     nodes = [
-        entity for entity in description.entities if isinstance(entity, _Node)
+        entity
+        for entity in _expand_entities(description)
+        if isinstance(entity, _Node)
     ]
     teleop_node = next(
         node for node in nodes if node.kwargs["name"] == "piper_pico_vr_teleop"

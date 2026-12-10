@@ -67,6 +67,8 @@ def expand(path, caller):
             if isinstance(action, launch_stubs.GroupAction):
                 assert action.scoped
                 visit(action.actions, current)
+            elif isinstance(action, launch_stubs.OpaqueFunction):
+                visit(action.function(current, *action.args), current)
             elif isinstance(action, launch_stubs.IncludeLaunchDescription):
                 if action.condition and not action.condition.evaluate(current):
                     continue

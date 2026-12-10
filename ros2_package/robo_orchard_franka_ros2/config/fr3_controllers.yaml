@@ -18,18 +18,11 @@
 
 /**/joint_position_command_controller:
   ros__parameters:
+    # reset_joint_position defaults to the controller's built-in FR3 home pose; uncomment to override.
     arm_id: fr3
     command_topic: /robot/franka/joint_cmd
     reset_service: /robot/franka/reset_ctrl
     reset_timeout: 30.0
-    reset_joint_position:
-      - 0.0
-      - -0.7853981634
-      - 0.0
-      - -2.3561944902
-      - 0.0
-      - 1.5707963268
-      - 0.7853981634
     state_interface: position
     velocity_limit_scale: 0.5
     acceleration_limit_scale: 0.5

@@ -40,11 +40,15 @@ ros2 launch robo_orchard_franka_ros2 joint_position_control.launch.py \
   use_rviz:=false
 ```
 
-Reset the arm to the home joint position configured by
-`reset_joint_position` in `config/fr3_controllers.yaml`:
+Reset the arm to `reset_joint_position` (built-in FR3 home default
+`[0.0, -0.7853981634, 0.0, -2.3561944902, 0.0, 1.5707963268, 0.7853981634]`,
+overridable via the `reset_joint_position` launch argument or dynamically at
+runtime on `/joint_position_command_controller` when no reset is running):
 
 ```bash
 ros2 service call /robot/franka/reset_ctrl std_srvs/srv/Trigger "{}"
+ros2 param set /joint_position_command_controller reset_joint_position \
+  "[0.0, -0.7853981634, 0.0, -2.3561944902, 0.0, 1.5707963268, 0.7853981634]"
 ```
 
 Reset discards queued arm commands. Send fresh targets after the reset service
@@ -56,6 +60,9 @@ returns; commands sent before or during reset are not resumed.
 
 - `joint_stiffness`: seven integer or floating-point gains, in joint order
   (Nm/rad). The launch applies libfranka's reference gains by default.
+- `reset_joint_position`: optional seven-element joint target in radians for
+  `reset_ctrl` (defaults to `""`, preserving the controller/YAML default FR3
+  home posture above).
 - `robot_config_file`: optional path to a plain YAML file. See
   [robot.example.yaml](config/robot.example.yaml) for joint and Cartesian
   stiffness, payload, TCP and stiffness frames, and collision settings.

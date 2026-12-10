@@ -21,18 +21,11 @@ marvin_driver_node:
       [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
     right_tool_dynamics:
       [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-    left_reset_joint_position:
-      [-1.040426397546044, 1.2204749291001127, 1.3772794572389973,
-       -2.1170258463883616, 1.6675827913433194, -0.11657486664641793,
-       0.04081839070213138]
-    right_reset_joint_position:
-      [1.040426397546044, 1.2204749291001127, -1.3772794572389973,
-       -2.1170258463883616, -1.6675827913433194, -0.11657486664641793,
-       -0.04081839070213138]
     reset_duration_s: 5.0
     reset_goal_tolerance_rad: 0.01745329252
     reset_timeout_s: 15.0
     reset_send_buffer_busy_timeout_s: 0.1
+    # {left,right}_reset_joint_position default to marvin_driver_node's built-in M6S home poses.
     left_joint_names:
       [Joint1_L, Joint2_L, Joint3_L, Joint4_L, Joint5_L, Joint6_L, Joint7_L]
     right_joint_names:

@@ -59,10 +59,12 @@ Use the SDK fake first; it does not access hardware:
 ros2 launch robo_orchard_robotiq_ros2 robotiq_driver.launch.py use_fake:=true
 ros2 topic echo /robotiq/status
 ros2 topic echo /robotiq/joint_states
-ros2 service call /robotiq/activate std_srvs/srv/Trigger '{}'
+ros2 service call /robotiq/enable_ctrl std_srvs/srv/Trigger '{}'
 ros2 topic pub --once /robotiq/joint_commands sensor_msgs/msg/JointState \
   '{name: [robotiq_gripper], position: [0.04]}'
-ros2 service call /robotiq/stop std_srvs/srv/Trigger '{}'
+ros2 service call /robotiq/reset_ctrl std_srvs/srv/Trigger '{}'
+ros2 param set /robotiq/robotiq_driver reset_joint_position "[0.02]"
+ros2 service call /robotiq/disable_ctrl std_srvs/srv/Trigger '{}'
 ```
 
 For real hardware, first verify the actual **24 V** supply, FTDI RS485 wiring,
@@ -78,7 +80,7 @@ Begin with low speed/force and a small opening change, not full closure.
 
 `auto_enable` defaults to `false`. To activate once during driver startup,
 pass `auto_enable:=true` to `robotiq_driver.launch.py`. This uses the same
-activation handshake as `/robotiq/activate`; a healthy already-active device
+activation handshake as `/robotiq/enable_ctrl`; a healthy already-active device
 skips calibration. Clear the finger sweep **before launching**, because an
 inactive device may fully open/close. Commands remain disabled until the
 handshake succeeds. Failure leaves the node running but disabled, with an
@@ -105,24 +107,24 @@ disconnect/recovery tests while holding anything that can fall or cause harm.
 ## Control Manager wiring
 
 `config/control_manager.example.yaml` shows a normal generic JointState
-channel and `activate` in `enable_services`. Projects own launch/config
-wiring; no special gripper branch is needed in Control Manager. It is not
-loaded by the standalone launch. Keep producers consistent with the joint
-name/metre convention and ensure only Manager publishes to the driver command
-topic. Direct publishers are suitable only for isolated bring-up.
+channel, `/robotiq/enable_ctrl` in `enable_services`, and `/robotiq/reset_ctrl` in
+`reset_services`. Projects own launch/config wiring; no special gripper branch
+is needed in Control Manager. It is not loaded by the standalone launch. Keep
+producers consistent with the joint name/metre convention and ensure only
+Manager publishes to the driver command topic. Direct publishers are suitable
+only for isolated bring-up.
 
 Manager STOP disables forwarding; it **does not call this driver's stop and
-does not cancel an already issued move**. Call `/robotiq/stop` explicitly when
-that is required. A stopped driver rejects commands until `activate`.
-Manager reset has an empty downstream reset list in this example: it does
-not reset or calibrate the gripper. Do not map `stop` as a fake hardware-reset
-service. Projects may intentionally put `/robotiq/recover` in `reset_services`
-only if their reset workflow is allowed to release an object and sweep the
-fingers, and their service timeout covers the configured activation timeout
-plus two stop-exchange waits. A Manager AUTO transition invokes
-`enable_services` and may activate/calibrate when the gripper is not already
-active. TAKEOVER does not invoke `enable_services` and does not re-enable a
-stopped driver.
+does not cancel an already issued move**. Call `/robotiq/disable_ctrl` explicitly when
+that is required. A stopped driver rejects commands and `reset_ctrl` until
+`enable_ctrl`. Manager reset calls `/robotiq/reset_ctrl`, moving an already-active
+gripper to `reset_joint_position` while keeping `motion_enabled` true; it does
+not activate or calibrate an inactive gripper. Do not map `disable_ctrl` as a fake
+hardware-reset service, and keep `/robotiq/recover` out of generic
+`reset_services` because recovery runs a calibration sweep and may release an
+object. A Manager AUTO transition invokes `enable_services` and may
+activate/calibrate when the gripper is not already active. TAKEOVER does not
+invoke `enable_services` and does not re-enable a stopped driver.
 
 ## ROS contract
 
@@ -133,14 +135,16 @@ All names below are relative to the node namespace.
 | `joint_commands` | `sensor_msgs/msg/JointState` | Exactly one name (`robotiq_gripper` by default) and one position: full finger opening in metres, 0 closed, 0.085 open. Empty velocity/effort required. Invalid commands are rejected. |
 | `joint_states` | `sensor_msgs/msg/JointState` | Approximate measured parallel opening, from new live SDK exchanges only. Velocity/effort empty. Stamp estimates reception, not a device clock. |
 | `status` | `diagnostic_msgs/msg/DiagnosticArray` | Online/freshness, enabled/busy, activation, raw fault codes, approximate motor current in A, gGTO and raw object detection (unknown when gGTO is false). Offline fields are omitted. |
-| `activate` | `std_srvs/srv/Trigger` | Explicit activation; may fully open/close. Healthy already-active device skips calibration but is stopped before accepting commands. |
+| `enable_ctrl` | `std_srvs/srv/Trigger` | Explicit activation; may fully open/close. Healthy already-active device skips calibration but is stopped before accepting commands. |
 | `recover` | `std_srvs/srv/Trigger` | Explicit reset (clear rACT) followed by activation/calibration; may release an object. Never an automatic fallback. |
-| `stop` | `std_srvs/srv/Trigger` | Disable command acceptance and clear rGTO; retain rACT, target and force settings. Not emergency auto-release, electrical isolation or a safety-rated stop. |
+| `disable_ctrl` | `std_srvs/srv/Trigger` | Disable command acceptance and clear rGTO; retain rACT, target and force settings. Not emergency auto-release, electrical isolation or a safety-rated stop. |
+| `reset_ctrl` | `std_srvs/srv/Trigger` | Move an already-enabled active gripper to `reset_joint_position`, blocking until within `reset_goal_tolerance_m` or SDK object/goal stop within `reset_timeout_ms`. Keeps `motion_enabled` true on success; stops and disables on timeout/fault. Rejected when disabled without activating. |
 
-Services acknowledge completed SDK handshakes/exchanges, not future motion
-completion. A dedicated SDK command writer handles them without blocking the
-state publisher. Concurrent service requests return busy, including `stop`
-during activation/recovery: stop cannot interrupt the calibration sweep.
+`enable_ctrl`, `recover` and `disable_ctrl` acknowledge completed SDK handshakes/exchanges;
+`reset_ctrl` blocks until the reset target settles or times out. A dedicated
+SDK command writer handles all services without blocking the state publisher.
+Concurrent service requests return busy, including `disable_ctrl` during
+activation/recovery/reset.
 The SDK starts exchanging during construction and may briefly resend an
 inherited motion target with SDK-default speed/force before the node can set
 its initial stop. Start only with the device already stopped and safely clear;
@@ -149,12 +153,15 @@ and after activation/recovery, including failures, so a timed-out recovery
 cannot restore an old moving command image.
 Commands are latest-target streaming commands, not queued
 trajectories. Commands received while disabled, offline or during a service
-operation are dropped. Parameters are startup-only; do not change them at runtime.
+operation are dropped. Only `reset_joint_position` (`double[]`, default
+`[0.085]`, optional launch argument `reset_joint_position`, default `""` preserving the node/YAML default, one finite
+opening in `[0.0, 0.085]` m) can be updated at runtime when no operation is
+running; all other parameters are startup-only.
 
 Disconnected/stale status disables commands and replaces the cached motion
 with a stop. The SDK continues attempting exchanges, but the node never
 automatically re-enables or recalibrates after reconnection, even with
-`auto_enable=true`. Call `activate` explicitly after checking the hardware;
+`auto_enable=true`. Call `enable_ctrl` explicitly after checking the hardware;
 activation can release a grip if no longer active.
 Connection/initial-stop failure exits rather than repeatedly opening the port.
 On shutdown the node attempts a bounded stop without releasing or deactivating;
@@ -169,8 +176,10 @@ not newtons or calibrated force control. `speed_mps` defaults to 0.05 (allowed
 Other startup parameters: `port=/dev/ttyUSB0`, `baud_rate=115200`,
 `slave_address=9`, `serial_timeout_ms=500`, `exchange_rate_hz=100`,
 `state_rate_hz=30`, `status_timeout_ms=1000`, `activation_timeout_ms=15000`,
-`joint_name=robotiq_gripper`, `use_fake=false`, `auto_enable=false`.
-Timeouts must be positive; activation timeout is at most 60 seconds.
+`reset_timeout_ms=5000` (`(0, 60000]`), `reset_goal_tolerance_m=0.003`
+(`(0.0, 0.085]`), `joint_name=robotiq_gripper`, `use_fake=false`,
+`auto_enable=false`. Timeouts must be positive; activation and reset timeouts
+are at most 60 seconds.
 SDK uses 8N1, an FC 0x17 combined
 read/write exchange, and its default FTDI latency setting. Only one process
 may own the serial link: do not run mbpoll or another driver concurrently.

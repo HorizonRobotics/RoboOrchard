@@ -120,6 +120,38 @@ def generate_launch_description():
             default_value="false",
             description="Publish dynamic end-effector TF for master arms.",
         ),
+        DeclareLaunchArgument(
+            "left_reset_joint_position",
+            default_value="",
+            description=(
+                "Optional left follower arm reset target: 6 joint angles "
+                "(rad) + gripper; empty preserves the node default."
+            ),
+        ),
+        DeclareLaunchArgument(
+            "right_reset_joint_position",
+            default_value="",
+            description=(
+                "Optional right follower arm reset target: 6 joint angles "
+                "(rad) + gripper; empty preserves the node default."
+            ),
+        ),
+        DeclareLaunchArgument(
+            "left_master_reset_joint_position",
+            default_value="",
+            description=(
+                "Optional left master arm reset target: 6 joint angles (rad) "
+                "+ gripper; empty preserves the node default."
+            ),
+        ),
+        DeclareLaunchArgument(
+            "right_master_reset_joint_position",
+            default_value="",
+            description=(
+                "Optional right master arm reset target: 6 joint angles (rad) "
+                "+ gripper; empty preserves the node default."
+            ),
+        ),
     ]
 
     managed_aloha = IncludeLaunchDescription(
@@ -171,6 +203,18 @@ def generate_launch_description():
             "publish_ee_tf": LaunchConfiguration("publish_ee_tf"),
             "publish_master_ee_tf": LaunchConfiguration(
                 "publish_master_ee_tf"
+            ),
+            "left_reset_joint_position": LaunchConfiguration(
+                "left_reset_joint_position"
+            ),
+            "right_reset_joint_position": LaunchConfiguration(
+                "right_reset_joint_position"
+            ),
+            "left_master_reset_joint_position": LaunchConfiguration(
+                "left_master_reset_joint_position"
+            ),
+            "right_master_reset_joint_position": LaunchConfiguration(
+                "right_master_reset_joint_position"
             ),
         }.items(),
     )

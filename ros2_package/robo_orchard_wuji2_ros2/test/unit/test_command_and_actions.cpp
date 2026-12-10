@@ -209,6 +209,11 @@ class CommandAndActionsTest : public testing::Test {
     const auto id = next_namespace_.fetch_add(1, std::memory_order_relaxed);
     namespace_ = "/command_actions_test_" + std::to_string(id);
     driver_ = std::make_shared<rclcpp::Node>("driver", namespace_);
+    declare_driver_parameters(*driver_);
+    driver_->set_parameter(
+        rclcpp::Parameter("reset_joint_position", command_config().reset_joint_position));
+    driver_->set_parameter(
+        rclcpp::Parameter("reset_duration_s", command_config().reset_duration_s));
     client_node_ = std::make_shared<rclcpp::Node>("client", namespace_);
 
     sdk::Hand2ConnectConfig config;
@@ -638,8 +643,8 @@ class ResetTest : public CommandAndActionsTest {
       config.reset_joint_position[index] = 0.25 + 0.01 * index;
     }
     config.reset_duration_s = 0.06;
-    config.reset_timeout_s = 0.25;
-    config.reset_feedback_timeout_s = 0.08;
+    config.reset_timeout_s = 0.35;
+    config.reset_feedback_timeout_s = 0.2;
     config.reset_position_tolerance = 0.001;
     return config;
   }
@@ -745,7 +750,7 @@ TEST_F(ResetTest, RejectsAbsentSparseAndStaleFeedbackWithoutSending) {
   ASSERT_EQ(sparse.wait_for(1s), std::future_status::ready);
   EXPECT_NE(sparse.get()->message.find("complete 20-joint"), std::string::npos);
   feedback(std::vector<double>(20, 1.0));
-  std::this_thread::sleep_for(100ms);
+  std::this_thread::sleep_for(230ms);
   auto stale = begin_reset();
   ASSERT_EQ(stale.wait_for(1s), std::future_status::ready);
   EXPECT_NE(stale.get()->message.find("stale"), std::string::npos);
@@ -794,7 +799,17 @@ TEST_F(ResetTest, SendFailureAndDisconnectPropagate) {
   auto failed = begin_reset();
   ASSERT_EQ(failed.wait_for(1s), std::future_status::ready);
   EXPECT_NE(failed.get()->message.find("reset send failed"), std::string::npos);
+
+  fake_.set_send_failure(WUJI_STATUS_OK, "");
+  feedback(std::vector<double>(20, 1.0));
+  auto active_disconnect = begin_reset();
+  ASSERT_TRUE(wait_until([this]() { return fake_.count("send_joint_commands") >= 2U; }));
   fake_.set_connected(false);
+  follow(active_disconnect);
+  ASSERT_EQ(active_disconnect.wait_for(1s), std::future_status::ready);
+  EXPECT_NE(active_disconnect.get()->message.find("disconnected"), std::string::npos);
+
+  feedback(std::vector<double>(20, 1.0));
   auto disconnected = begin_reset();
   ASSERT_EQ(disconnected.wait_for(1s), std::future_status::ready);
   EXPECT_NE(disconnected.get()->message.find("disconnected"), std::string::npos);
@@ -805,7 +820,7 @@ TEST_F(ResetTest, ConcurrentRequestIsRejectedRatherThanRestartingTrajectory) {
   auto first = begin_reset();
   ASSERT_TRUE(wait_until([this]() { return fake_.count("send_joint_commands") >= 1; }));
   auto second = begin_reset();
-  ASSERT_EQ(second.wait_for(50ms), std::future_status::ready);
+  ASSERT_EQ(second.wait_for(1s), std::future_status::ready);
   const auto rejected = second.get();
   EXPECT_FALSE(rejected->success);
   EXPECT_EQ(rejected->message, "reset is already in progress");
@@ -858,6 +873,69 @@ TEST_F(ResetTest, NonemptyDisableInterruptsButEmptyMaskDoesNot) {
   EXPECT_FALSE(future.get()->success);
   std::this_thread::sleep_for(30ms);
   EXPECT_EQ(fake_.count("send_joint_commands"), count);
+}
+
+TEST_F(ResetTest, DynamicResetJointPositionUpdatesAndRejectsInvalidOrBusy) {
+  std::vector<double> updated(20, 0.0);
+  for (std::size_t index = 0; index < updated.size(); ++index) {
+    updated[index] = -0.15 + 0.005 * static_cast<double>(index);
+  }
+
+  // Invalid length, non-finite, float overflow, wrong type, startup-only, and mixed batch fail.
+  EXPECT_FALSE(
+      driver_->set_parameter(rclcpp::Parameter("reset_joint_position", std::vector<double>(19, 0.0)))
+          .successful);
+  EXPECT_FALSE(driver_
+                   ->set_parameter(rclcpp::Parameter(
+                       "reset_joint_position",
+                       std::vector<double>(20, std::numeric_limits<double>::quiet_NaN())))
+                   .successful);
+  EXPECT_FALSE(driver_
+                   ->set_parameter(rclcpp::Parameter(
+                       "reset_joint_position",
+                       std::vector<double>(20, std::numeric_limits<double>::max())))
+                   .successful);
+  const auto wrong_type =
+      driver_->set_parameter(rclcpp::Parameter("reset_joint_position", 1.0));
+  EXPECT_FALSE(wrong_type.successful);
+  EXPECT_FALSE(wrong_type.reason.empty());
+  const auto startup_only =
+      driver_->set_parameter(rclcpp::Parameter("reset_duration_s", 1.5));
+  EXPECT_FALSE(startup_only.successful);
+  EXPECT_NE(startup_only.reason.find("only reset_joint_position"), std::string::npos);
+
+  const auto mixed_batch = driver_->set_parameters_atomically(
+      {rclcpp::Parameter("reset_joint_position", updated),
+       rclcpp::Parameter("reset_duration_s", 1.5)});
+  EXPECT_FALSE(mixed_batch.successful);
+  EXPECT_EQ(driver_->get_parameter("reset_joint_position").as_double_array(),
+            command_config().reset_joint_position);
+
+  // Valid update succeeds when idle and drives subsequent reset_ctrl to the new posture.
+  const auto set_idle =
+      driver_->set_parameter(rclcpp::Parameter("reset_joint_position", updated));
+  ASSERT_TRUE(set_idle.successful) << set_idle.reason;
+  EXPECT_EQ(driver_->get_parameter("reset_joint_position").as_double_array(), updated);
+
+  feedback(std::vector<double>(20, 1.0));
+  auto future = begin_reset();
+  ASSERT_TRUE(wait_until([this]() { return fake_.count("send_joint_commands") >= 1U; }));
+
+  // Reject updates while reset is actively running without mutating the target.
+  const auto busy_update = driver_->set_parameter(
+      rclcpp::Parameter("reset_joint_position", std::vector<double>(20, 0.5)));
+  EXPECT_FALSE(busy_update.successful);
+  EXPECT_NE(busy_update.reason.find("in progress"), std::string::npos);
+  EXPECT_EQ(driver_->get_parameter("reset_joint_position").as_double_array(), updated);
+
+  follow(future);
+  ASSERT_EQ(future.wait_for(1s), std::future_status::ready);
+  EXPECT_TRUE(future.get()->success);
+  const auto sent = fake_.sent_commands_snapshot();
+  ASSERT_FALSE(sent.empty());
+  for (std::size_t joint = 0; joint < 20; ++joint) {
+    EXPECT_FLOAT_EQ(sent.back()[joint].position, static_cast<float>(updated[joint])) << joint;
+  }
 }
 
 class ControlLifecycleTest : public testing::Test {

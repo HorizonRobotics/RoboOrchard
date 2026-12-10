@@ -32,8 +32,12 @@
 #include <thread>
 #include <utility>
 
+#include <vector>
+
+#include <rcl_interfaces/msg/set_parameters_result.hpp>
 #include <rclcpp/context.hpp>
 #include <rclcpp/logging.hpp>
+#include <rclcpp/parameter.hpp>
 #include <rclcpp/qos.hpp>
 #include <rclcpp/subscription_options.hpp>
 
@@ -164,6 +168,46 @@ class JointCommandController::CallbackState : public std::enable_shared_from_thi
     }
   }
 
+  rcl_interfaces::msg::SetParametersResult on_set_parameters(
+      const std::vector<rclcpp::Parameter>& parameters) {
+    rcl_interfaces::msg::SetParametersResult result;
+    result.successful = false;
+
+    std::optional<std::vector<double>> staged_reset;
+    for (const auto& parameter : parameters) {
+      if (parameter.get_name() != "reset_joint_position") {
+        result.reason = "only reset_joint_position can be updated at runtime";
+        return result;
+      }
+      if (parameter.get_type() != rclcpp::ParameterType::PARAMETER_DOUBLE_ARRAY) {
+        result.reason = "reset_joint_position must be a double array";
+        return result;
+      }
+      const auto& values = parameter.as_double_array();
+      const sdk::Status valid = validate_reset_joint_position(values);
+      if (!valid) {
+        result.reason = valid.message;
+        return result;
+      }
+      staged_reset = values;
+    }
+
+    const std::lock_guard<std::mutex> lock(context_.gate.command_mutex);
+    if (reset_active_) {
+      result.reason = "cannot update reset_joint_position while reset is in progress";
+      return result;
+    }
+    if (!context_.gate.accepting()) {
+      result.reason = "control operations are stopping";
+      return result;
+    }
+    if (staged_reset.has_value()) {
+      config_.reset_joint_position = std::move(*staged_reset);
+    }
+    result.successful = true;
+    return result;
+  }
+
  private:
   void subscribe_locked() {
     if (subscription_) {
@@ -201,6 +245,9 @@ class JointCommandController::CallbackState : public std::enable_shared_from_thi
   }
 
   sdk::Status move_to_reset(std::uint64_t epoch) {
+    if (!context_.session.is_connected()) {
+      return sdk::Status::failure("reset device disconnected");
+    }
     std::array<float, conversion::JointMapping::kJointCount> origin{};
     Clock::time_point received_at;
     auto status = snapshot(origin, received_at);
@@ -266,7 +313,7 @@ class JointCommandController::CallbackState : public std::enable_shared_from_thi
   }
 
   const OperationContext context_;
-  const DriverConfig config_;
+  DriverConfig config_;
   rclcpp::CallbackGroup::SharedPtr command_group_;
   rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr subscription_;
   std::uint64_t subscription_epoch_{0};
@@ -279,12 +326,20 @@ class JointCommandController::CallbackState : public std::enable_shared_from_thi
   bool complete_{false};
 };
 
-JointCommandController::JointCommandController(const OperationContext& context, DriverConfig config)
-    : context_(context), callback_state_(std::make_shared<CallbackState>(context, std::move(config))) {}
+JointCommandController::JointCommandController(const OperationContext& context, DriverConfig config,
+                                               bool register_parameter_callback)
+    : context_(context),
+      register_parameter_callback_(register_parameter_callback),
+      callback_state_(std::make_shared<CallbackState>(context, std::move(config))) {}
 
 std::function<void(const WujiJointStateFrame&)> JointCommandController::feedback_observer() const {
   const auto state = callback_state_;
   return [state](const WujiJointStateFrame& frame) { state->observe(frame); };
+}
+
+rcl_interfaces::msg::SetParametersResult JointCommandController::on_set_parameters(
+    const std::vector<rclcpp::Parameter>& parameters) {
+  return callback_state_->on_set_parameters(parameters);
 }
 
 JointCommandController::~JointCommandController() noexcept {
@@ -316,19 +371,34 @@ sdk::Status JointCommandController::start(const rclcpp::CallbackGroup::SharedPtr
     if (!reset_service_) {
       throw std::runtime_error("reset service creation returned null");
     }
+    if (register_parameter_callback_) {
+      parameter_callback_handle_ = context_.node.add_on_set_parameters_callback(
+          [state](const std::vector<rclcpp::Parameter>& parameters) {
+            return state->on_set_parameters(parameters);
+          });
+      if (!parameter_callback_handle_) {
+        throw std::runtime_error("parameter callback registration returned null");
+      }
+    }
     if (!context_.gate.accepting()) {
+      parameter_callback_handle_.reset();
       callback_state_->stop();
       reset_service_.reset();
+      reset_group_.reset();
       return sdk::Status::failure("control operations are stopping");
     }
     return sdk::Status::success();
   } catch (const std::exception& error) {
+    parameter_callback_handle_.reset();
     callback_state_->stop();
     reset_service_.reset();
+    reset_group_.reset();
     return sdk::Status::failure(error.what());
   } catch (...) {
+    parameter_callback_handle_.reset();
     callback_state_->stop();
     reset_service_.reset();
+    reset_group_.reset();
     return sdk::Status::failure("joint command subscription creation failed");
   }
 }
@@ -336,6 +406,7 @@ sdk::Status JointCommandController::start(const rclcpp::CallbackGroup::SharedPtr
 void JointCommandController::stop() noexcept {
   context_.gate.stop();
   const std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+  parameter_callback_handle_.reset();
   callback_state_->stop();
   reset_service_.reset();
   reset_group_.reset();

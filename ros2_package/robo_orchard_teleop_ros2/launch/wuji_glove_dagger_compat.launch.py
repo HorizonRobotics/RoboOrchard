@@ -30,7 +30,9 @@ def _launch_instances(context):
     actions = []
     for instance in resolve_wuji_launch_instances(context, dagger=True):
         override_topic = f"/{instance.hand_name}/control/override"
-        actions.extend(build_wuji_pair_actions(instance, override_topic))
+        actions.extend(
+            build_wuji_pair_actions(instance, override_topic, context)
+        )
     return actions
 
 

@@ -14,19 +14,46 @@
 # implied. See the License for the specific language governing
 # permissions and limitations under the License.
 
+from typing import Any, List
+
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument
+from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
 
 
+def _create_driver_node(context: Any) -> list[Node]:
+    overrides: dict[str, Any] = {
+        "auto_enable_side": LaunchConfiguration("auto_enable_side"),
+        "auto_enable_mode": LaunchConfiguration("auto_enable_mode"),
+    }
+    for reset_arg in (
+        "left_reset_joint_position",
+        "right_reset_joint_position",
+    ):
+        if LaunchConfiguration(reset_arg).perform(context).strip():
+            overrides[reset_arg] = ParameterValue(
+                LaunchConfiguration(reset_arg),
+                value_type=List[float],
+            )
+    return [
+        Node(
+            package="robo_orchard_marvin_ros2",
+            executable="marvin_driver_node",
+            name="marvin_driver_node",
+            output="screen",
+            parameters=[
+                LaunchConfiguration("driver_config_file"),
+                overrides,
+            ],
+        )
+    ]
+
+
 def generate_launch_description():
     urdf_path = LaunchConfiguration("urdf_path")
-    driver_config_file = LaunchConfiguration("driver_config_file")
-    auto_enable_side = LaunchConfiguration("auto_enable_side")
-    auto_enable_mode = LaunchConfiguration("auto_enable_mode")
     teleop_frequency_hz = LaunchConfiguration("teleop_frequency_hz")
     translation_scale_factor = LaunchConfiguration("translation_scale_factor")
     pose_low_pass_alpha = LaunchConfiguration("pose_low_pass_alpha")
@@ -74,6 +101,24 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 "auto_enable_mode", default_value="joint_impedance"
             ),
+            DeclareLaunchArgument(
+                "left_reset_joint_position",
+                default_value="",
+                description=(
+                    "Optional seven-element left arm reset joint target in "
+                    "radians for /robot/left/reset_ctrl; empty preserves the "
+                    "node/YAML default."
+                ),
+            ),
+            DeclareLaunchArgument(
+                "right_reset_joint_position",
+                default_value="",
+                description=(
+                    "Optional seven-element right arm reset joint target in "
+                    "radians for /robot/right/reset_ctrl; empty preserves the "
+                    "node/YAML default."
+                ),
+            ),
             DeclareLaunchArgument("teleop_frequency_hz", default_value="30.0"),
             DeclareLaunchArgument(
                 "translation_scale_factor", default_value="1.0"
@@ -105,19 +150,7 @@ def generate_launch_description():
                 "control_manager_config_file",
                 description="Control Manager configuration file.",
             ),
-            Node(
-                package="robo_orchard_marvin_ros2",
-                executable="marvin_driver_node",
-                name="marvin_driver_node",
-                output="screen",
-                parameters=[
-                    driver_config_file,
-                    {
-                        "auto_enable_side": auto_enable_side,
-                        "auto_enable_mode": auto_enable_mode,
-                    },
-                ],
-            ),
+            OpaqueFunction(function=_create_driver_node),
             Node(
                 package="robo_orchard_teleop_ros2",
                 executable="pico_bridge",

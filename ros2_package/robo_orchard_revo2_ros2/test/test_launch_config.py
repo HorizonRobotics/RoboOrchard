@@ -63,7 +63,7 @@ def test_example_yaml_matches_driver_parameter_defaults() -> None:
     assert params["disconnect_after_failures"] == 3
     assert params["max_current_ma"] == 800
     assert params["turbo"] is True
-    assert params["reset_positions_rad"] == [0.0, 1.242672, 0.0, 0.0, 0.0, 0.0]
+    assert "reset_positions_rad" not in params
     assert params["joint_state_topic"] == "joint_states"
     assert params["joint_command_topic"] == "joint_cmd"
     assert params["status_topic"] == "status"
@@ -85,8 +85,10 @@ def test_single_launch_evaluates_default_and_custom_arguments() -> None:
         "slave_id",
         "use_fake",
         "auto_enable",
+        "reset_joint_position",
         "config_file",
     }
+    assert declared["reset_joint_position"] == ""
 
     opaque = next(e for e in ld.entities if isinstance(e, OpaqueFunction))
     ctx = LaunchContext()
@@ -99,15 +101,41 @@ def test_single_launch_evaluates_default_and_custom_arguments() -> None:
     actions = opaque.execute(ctx)
     assert len(actions) == 1
     assert isinstance(actions[0], LaunchNode)
-    assert actions[0] is not None
-    # Non-empty baudrate/slave_id override config_file values.
+    actions[0]._perform_substitutions(ctx)
+    default_loaded = yaml.safe_load(
+        Path(actions[0]._Node__expanded_parameter_arguments[1][0]).read_text(
+            encoding="utf-8"
+        )
+    )
+    default_overrides = next(iter(default_loaded.values()))["ros__parameters"]
+    assert "reset_joint_position" not in default_overrides
+
+    # Non-empty baudrate/slave_id/reset_joint_position override config values.
     ctx_override = LaunchContext()
     for name, default in declared.items():
         ctx_override.launch_configurations[name] = default
     ctx_override.launch_configurations["baudrate"] = "1000000"
     ctx_override.launch_configurations["slave_id"] = "127"
+    ctx_override.launch_configurations["reset_joint_position"] = (
+        "[0.1, 0.4, 0.2, 0.2, 0.2, 0.2]"
+    )
     override_actions = opaque.execute(ctx_override)
     assert len(override_actions) == 1
+    override_actions[0]._perform_substitutions(ctx_override)
+    override_loaded = yaml.safe_load(
+        Path(
+            override_actions[0]._Node__expanded_parameter_arguments[1][0]
+        ).read_text(encoding="utf-8")
+    )
+    override_params = next(iter(override_loaded.values()))["ros__parameters"]
+    assert override_params["reset_joint_position"] == [
+        0.1,
+        0.4,
+        0.2,
+        0.2,
+        0.2,
+        0.2,
+    ]
 
     ctx_bad = LaunchContext()
     for name, default in declared.items():
@@ -115,6 +143,15 @@ def test_single_launch_evaluates_default_and_custom_arguments() -> None:
     ctx_bad.launch_configurations["hand_side"] = "invalid"
     with pytest.raises(ValueError, match="hand_side"):
         opaque.execute(ctx_bad)
+
+    for bad_reset in ("not_a_list", "[1.0, 'bad']"):
+        ctx_bad_reset = LaunchContext()
+        for name, default in declared.items():
+            ctx_bad_reset.launch_configurations[name] = default
+        ctx_bad_reset.launch_configurations["reset_joint_position"] = bad_reset
+        bad_actions = opaque.execute(ctx_bad_reset)
+        with pytest.raises((TypeError, ValueError)):
+            bad_actions[0]._perform_substitutions(ctx_bad_reset)
 
 
 def test_dual_launch_declares_left_and_right_namespaces() -> None:
@@ -129,11 +166,44 @@ def test_dual_launch_declares_left_and_right_namespaces() -> None:
     assert declared["right_namespace"] == "/robot/right_hand"
     assert declared["left_slave_id"] == "126"
     assert declared["right_slave_id"] == "127"
+    assert declared["left_reset_joint_position"] == ""
+    assert declared["right_reset_joint_position"] == ""
 
     includes = [
         e for e in ld.entities if isinstance(e, IncludeLaunchDescription)
     ]
     assert len(includes) == 2
+
+    def _resolve_arg(include: IncludeLaunchDescription, key: str) -> str:
+        ctx_check = LaunchContext()
+        for name, default in declared.items():
+            ctx_check.launch_configurations[name] = default
+        ctx_check.launch_configurations["left_reset_joint_position"] = (
+            "[0.1, 0.5, 0.0, 0.0, 0.0, 0.0]"
+        )
+        ctx_check.launch_configurations["right_reset_joint_position"] = (
+            "[0.2, 0.6, 0.0, 0.0, 0.0, 0.0]"
+        )
+        for arg_name, subst in include.launch_arguments:
+            resolved_name = (
+                arg_name
+                if isinstance(arg_name, str)
+                else "".join(s.perform(ctx_check) for s in arg_name)
+            )
+            if resolved_name == key:
+                if isinstance(subst, (list, tuple)):
+                    return "".join(s.perform(ctx_check) for s in subst)
+                return subst.perform(ctx_check)
+        raise KeyError(key)
+
+    assert (
+        _resolve_arg(includes[0], "reset_joint_position")
+        == "[0.1, 0.5, 0.0, 0.0, 0.0, 0.0]"
+    )
+    assert (
+        _resolve_arg(includes[1], "reset_joint_position")
+        == "[0.2, 0.6, 0.0, 0.0, 0.0, 0.0]"
+    )
 
     opaque = next(e for e in ld.entities if isinstance(e, OpaqueFunction))
     ctx_missing = LaunchContext()
@@ -163,6 +233,8 @@ def test_readme_documents_sdk_launch_and_joint_conventions() -> None:
     assert "revo2_driver.launch.py" in readme
     assert "revo2_dual_driver.launch.py" in readme
     assert "config/revo2_driver.example.yaml" in readme
+    assert "reset_joint_position" in readme
+    assert "reset_positions_rad" not in readme
     for suffix in (
         name.removeprefix("left_") for name in default_joint_names("left")
     ):

@@ -15,12 +15,14 @@
 # permissions and limitations under the License.
 
 from pathlib import Path
+from typing import List
 
 import pytest
 from launch_stubs import (
     DeclareLaunchArgument,
     IncludeLaunchDescription,
     Node,
+    OpaqueFunction,
     ParameterValue,
     load_launch_module,
 )
@@ -30,11 +32,29 @@ LAUNCH_PATH = PACKAGE_PATH / "launch"
 REPOSITORY_PATH = PACKAGE_PATH.parents[1]
 
 
-def _nodes(filename):
+def _expand_entities(description, **overrides):
+    context = {
+        entity.name: entity.default_value
+        for entity in description.entities
+        if isinstance(entity, DeclareLaunchArgument)
+    }
+    context.update(overrides)
+    expanded = []
+    for entity in description.entities:
+        if isinstance(entity, OpaqueFunction):
+            expanded.extend(entity.function(context, *entity.args))
+        else:
+            expanded.append(entity)
+    return expanded
+
+
+def _nodes(filename, **overrides):
     module = load_launch_module(LAUNCH_PATH / filename, filename)
     description = module.generate_launch_description()
     return [
-        entity for entity in description.entities if isinstance(entity, Node)
+        entity
+        for entity in _expand_entities(description, **overrides)
+        if isinstance(entity, Node)
     ]
 
 
@@ -156,7 +176,18 @@ def test_aloha_compat_delegates_to_managed_runtime() -> None:
         for role in ("left", "right", "left_master", "right_master")
         for parameter in ("base_frame_id", "ee_frame_id")
     ]
-    for name in [*frame_arguments, "publish_ee_tf", "publish_master_ee_tf"]:
+    reset_arguments = [
+        "left_reset_joint_position",
+        "right_reset_joint_position",
+        "left_master_reset_joint_position",
+        "right_master_reset_joint_position",
+    ]
+    for name in [
+        *frame_arguments,
+        *reset_arguments,
+        "publish_ee_tf",
+        "publish_master_ee_tf",
+    ]:
         assert arguments[name] == dagger_arguments[name]
         assert launch_arguments[name].name == name
         assert launch_arguments[name].perform(arguments) == arguments[name]
@@ -165,6 +196,8 @@ def test_aloha_compat_delegates_to_managed_runtime() -> None:
             if name == "publish_ee_tf"
             else "true"
             if name == "publish_master_ee_tf"
+            else "[0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.0]"
+            if name in reset_arguments
             else f"custom_{name}"
         )
         assert launch_arguments[name].perform(arguments) == arguments[name]
@@ -190,24 +223,30 @@ def test_piper_ee_frames_and_tf_switches_reach_each_driver(
         for entity in description.entities
         if isinstance(entity, DeclareLaunchArgument)
     }
-    drivers = {
-        entity.kwargs["namespace"].rsplit("/", 1)[1]: entity.kwargs[
-            "parameters"
-        ][0]
-        for entity in description.entities
-        if isinstance(entity, Node)
-        and entity.kwargs["package"] == "robo_orchard_piper_ros2"
-        and entity.kwargs["executable"] == "single_ctrl"
-    }
     roles = ["left", "right"]
     assert arguments["publish_ee_tf"] == "true"
     if filename == "piper_dagger_compat.launch.py":
         roles.extend(["left_master", "right_master"])
         assert arguments["publish_master_ee_tf"] == "false"
-    assert set(drivers) == set(roles)
+    for role in roles:
+        assert arguments[f"{role}_reset_joint_position"] == ""
     if override_parameters:
         arguments["publish_ee_tf"] = "false"
         arguments["publish_master_ee_tf"] = "true"
+        for role in roles:
+            arguments[f"{role}_reset_joint_position"] = (
+                "[0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.0]"
+            )
+    drivers = {
+        entity.kwargs["namespace"].rsplit("/", 1)[1]: entity.kwargs[
+            "parameters"
+        ][0]
+        for entity in _expand_entities(description, **arguments)
+        if isinstance(entity, Node)
+        and entity.kwargs["package"] == "robo_orchard_piper_ros2"
+        and entity.kwargs["executable"] == "single_ctrl"
+    }
+    assert set(drivers) == set(roles)
 
     for role in roles:
         for parameter_name, suffix in (
@@ -239,6 +278,19 @@ def test_piper_ee_frames_and_tf_switches_reach_each_driver(
             tf_parameter.value.perform(arguments)
             == arguments[tf_argument_name]
         )
+
+        reset_argument_name = f"{role}_reset_joint_position"
+        if override_parameters:
+            reset_parameter = drivers[role]["reset_joint_position"]
+            assert isinstance(reset_parameter, ParameterValue)
+            assert reset_parameter.value_type == List[float]
+            assert reset_parameter.value.name == reset_argument_name
+            assert (
+                reset_parameter.value.perform(arguments)
+                == arguments[reset_argument_name]
+            )
+        else:
+            assert "reset_joint_position" not in drivers[role]
 
 
 @pytest.mark.parametrize(

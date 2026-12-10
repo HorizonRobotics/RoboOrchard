@@ -94,4 +94,4 @@ See [`config/g1d_driver.yaml`](config/g1d_driver.yaml) for full defaults:
 - `release_motion_mode` (`bool`, default `false`): Release built-in `MotionSwitcher` mode before checking the motor bus.
 - `enabled_side` / `auto_enable_side` (`string`, default `"both"`): Allowed and startup-enabled arms.
 - `auto_enable_waist` / `auto_enable_head` (`bool`, default `false`): Startup enable flags for waist and head.
-- `<left|right|waist|head>_reset_joint_position` (`double[]`): Target posture reached and held on `reset_ctrl` (arms default to zero rad plus open gripper when `has_gripper:=true`; waist and head default to `[0.0, 0.0]`).
+- `<left|right|waist|head>_reset_joint_position` (`double[]`): Target posture reached and held on `reset_ctrl` (arms default to zero rad plus open gripper when `has_gripper:=true`; waist and head default to `[0.0, 0.0]`). Configurable via launch arguments (all four `*_reset_joint_position` launch arguments default to `""`, preserving node/YAML defaults) and dynamically updatable at runtime via `ros2 param set /g1d_driver <group>_reset_joint_position ...` when no reset is running on that group.

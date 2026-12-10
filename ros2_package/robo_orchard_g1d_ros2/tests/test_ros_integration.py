@@ -26,6 +26,12 @@ import rclpy
 from diagnostic_msgs.msg import DiagnosticArray
 from geometry_msgs.msg import PoseStamped, Twist
 from nav_msgs.msg import Odometry
+from rcl_interfaces.msg import (
+    Parameter as ParameterMsg,
+    ParameterType,
+    ParameterValue,
+)
+from rcl_interfaces.srv import SetParametersAtomically
 from rclpy.context import Context
 from rclpy.executors import SingleThreadedExecutor
 from sensor_msgs.msg import JointState
@@ -288,6 +294,26 @@ def test_g1d_profile_without_head_or_gripper_and_motion_mode_release(runtime):
     head_client = node.create_client(Trigger, "/robot/head/enable_ctrl")
     assert not head_client.wait_for_service(timeout_sec=0.3)
 
+    param_client = node.create_client(
+        SetParametersAtomically, "/g1d_driver/set_parameters_atomically"
+    )
+    assert param_client.wait_for_service(timeout_sec=2.0)
+    head_param_req = SetParametersAtomically.Request(
+        parameters=[
+            ParameterMsg(
+                name="head_reset_joint_position",
+                value=ParameterValue(
+                    type=ParameterType.PARAMETER_DOUBLE_ARRAY,
+                    double_array_value=[0.0, 0.0],
+                ),
+            )
+        ]
+    )
+    head_param_fut = param_client.call_async(head_param_req)
+    wait(head_param_fut.done)
+    assert not head_param_fut.result().result.successful
+    assert "has_head=false" in head_param_fut.result().result.reason
+
     proc.send_signal(signal.SIGTERM)
     wait(lambda: proc.poll() is not None)
     assert proc.returncode == 0
@@ -410,6 +436,152 @@ def test_reset_ctrl_smoothly_reaches_configured_postures(runtime):
             == pytest.approx([0.0, 0.0], abs=0.04)
             and head_states[-1].position
             == pytest.approx([0.33, 0.0], abs=0.04)
+        ),
+        timeout=2.0,
+    )
+
+    proc.send_signal(signal.SIGTERM)
+    wait(lambda: proc.poll() is not None)
+    assert proc.returncode == 0
+
+
+def _double_array_param(name: str, values: list[float]) -> ParameterMsg:
+    return ParameterMsg(
+        name=name,
+        value=ParameterValue(
+            type=ParameterType.PARAMETER_DOUBLE_ARRAY,
+            double_array_value=values,
+        ),
+    )
+
+
+def test_dynamic_reset_joint_position_updates_and_busy_guard(runtime):
+    node, start, driver, wait = runtime
+    left_states, waist_states, head_states, statuses = [], [], [], []
+    node.create_subscription(
+        JointState, "/robot/left/joint_state", left_states.append, 10
+    )
+    node.create_subscription(
+        JointState, "/robot/waist/joint_state", waist_states.append, 10
+    )
+    node.create_subscription(
+        JointState, "/robot/head/joint_state", head_states.append, 10
+    )
+    node.create_subscription(
+        DiagnosticArray, "/robot/g1d/status", statuses.append, 10
+    )
+
+    start("fake", "--seconds", "35")
+    proc = driver(
+        "left",
+        "left",
+        "auto_enable_waist:=true",
+        "auto_enable_head:=true",
+        "ramp_seconds:=0.3",
+        "align_velocity_rad_s:=0.35",
+    )
+
+    wait(
+        lambda: (
+            status_values(statuses).get("left_phase") == "HOLD"
+            and status_values(statuses).get("waist_phase") == "HOLD"
+            and status_values(statuses).get("head_phase") == "HOLD"
+            and left_states
+            and waist_states
+            and head_states
+        )
+    )
+
+    param_client = node.create_client(
+        SetParametersAtomically, "/g1d_driver/set_parameters_atomically"
+    )
+    left_reset = node.create_client(Trigger, "/robot/left/reset_ctrl")
+    waist_reset = node.create_client(Trigger, "/robot/waist/reset_ctrl")
+    head_reset = node.create_client(Trigger, "/robot/head/reset_ctrl")
+    assert param_client.wait_for_service(timeout_sec=2.0)
+    assert left_reset.wait_for_service(timeout_sec=2.0)
+    assert waist_reset.wait_for_service(timeout_sec=2.0)
+    assert head_reset.wait_for_service(timeout_sec=2.0)
+
+    def set_params(params):
+        fut = param_client.call_async(
+            SetParametersAtomically.Request(parameters=params)
+        )
+        wait(fut.done)
+        return fut.result().result
+
+    # Reject wrong size, out-of-bounds, and startup-only parameter updates.
+    assert not set_params(
+        [_double_array_param("left_reset_joint_position", [0.0] * 7)]
+    ).successful
+    assert not set_params(
+        [
+            _double_array_param(
+                "left_reset_joint_position", [10.0] + [0.0] * 6 + [5.4]
+            )
+        ]
+    ).successful
+    assert not set_params(
+        [_double_array_param("waist_reset_joint_position", [2.0, 0.0])]
+    ).successful
+    assert not set_params(
+        [_double_array_param("head_reset_joint_position", [0.0, 5.0])]
+    ).successful
+    startup_only = ParameterMsg(
+        name="reset_timeout_s",
+        value=ParameterValue(
+            type=ParameterType.PARAMETER_DOUBLE, double_value=10.0
+        ),
+    )
+    assert not set_params([startup_only]).successful
+
+    # Dynamically update left, waist, and head reset targets without restart.
+    updated_left = [0.45, 0.0, 0.0, 0.25, 0.0, 0.0, 0.0, 5.4]
+    updated_waist = [-0.12, 0.2]
+    updated_head = [-0.2, 0.25]
+    res = set_params(
+        [
+            _double_array_param("left_reset_joint_position", updated_left),
+            _double_array_param("waist_reset_joint_position", updated_waist),
+            _double_array_param("head_reset_joint_position", updated_head),
+        ]
+    )
+    assert res.successful, res.reason
+
+    # Start left reset (~1.3s at align_velocity_rad_s=0.35) and verify updates
+    # to left_reset_joint_position are rejected while in progress.
+    left_fut = left_reset.call_async(Trigger.Request())
+    wait(
+        lambda: (
+            status_values(statuses).get("left_phase") == "FOLLOW"
+            and not left_fut.done()
+        ),
+        timeout=2.0,
+    )
+    busy_res = set_params(
+        [_double_array_param("left_reset_joint_position", [0.0] * 7 + [5.4])]
+    )
+    assert not busy_res.successful
+    assert "in progress" in busy_res.reason
+
+    waist_fut = waist_reset.call_async(Trigger.Request())
+    head_fut = head_reset.call_async(Trigger.Request())
+    wait(
+        lambda: left_fut.done() and waist_fut.done() and head_fut.done(),
+        timeout=15.0,
+    )
+    assert left_fut.result().success, left_fut.result().message
+    assert waist_fut.result().success, waist_fut.result().message
+    assert head_fut.result().success, head_fut.result().message
+
+    wait(
+        lambda: (
+            left_states[-1].position[:7]
+            == pytest.approx(updated_left[:7], abs=0.05)
+            and waist_states[-1].position
+            == pytest.approx(updated_waist, abs=0.05)
+            and head_states[-1].position
+            == pytest.approx(updated_head, abs=0.05)
         ),
         timeout=2.0,
     )

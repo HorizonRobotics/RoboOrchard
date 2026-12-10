@@ -24,10 +24,12 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include <controller_interface/controller_interface.hpp>
+#include <rcl_interfaces/msg/set_parameters_result.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <realtime_tools/realtime_buffer.hpp>
 #include <ruckig/ruckig.hpp>
@@ -41,6 +43,12 @@ class JointPositionCommandController
 public:
   using CallbackReturn =
       rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn;
+
+  static constexpr std::size_t kNumberOfJoints = 7;
+  static constexpr std::array<double, kNumberOfJoints>
+      kDefaultResetJointPosition{
+          0.0, -0.7853981634, 0.0, -2.3561944902, 0.0, 1.5707963268,
+          0.7853981634};
 
   [[nodiscard]] controller_interface::InterfaceConfiguration
   command_interface_configuration() const override;
@@ -59,8 +67,6 @@ public:
   on_deactivate(const rclcpp_lifecycle::State &previous_state) override;
 
 private:
-  static constexpr std::size_t kNumberOfJoints = 7;
-
   enum class ResetState : std::uint8_t {
     kIdle,
     kRequested,
@@ -83,6 +89,14 @@ private:
       const std::shared_ptr<std_srvs::srv::Trigger::Request> request,
       std::shared_ptr<std_srvs::srv::Trigger::Response> response);
   bool loadParameters();
+  [[nodiscard]] std::optional<std::array<double, kNumberOfJoints>>
+  validateResetJointPosition(
+      const std::vector<double> &values,
+      const std::array<double, kNumberOfJoints> &lower_limits,
+      const std::array<double, kNumberOfJoints> &upper_limits,
+      std::string *reason) const;
+  rcl_interfaces::msg::SetParametersResult
+  onSetParameters(const std::vector<rclcpp::Parameter> &parameters);
 
   std::string arm_id_;
   std::string command_topic_;
@@ -99,7 +113,8 @@ private:
   std::array<double, kNumberOfJoints> max_velocity_{};
   std::array<double, kNumberOfJoints> lower_limits_{};
   std::array<double, kNumberOfJoints> upper_limits_{};
-  std::array<double, kNumberOfJoints> reset_joint_position_{};
+  std::array<double, kNumberOfJoints> reset_joint_position_{
+      kDefaultResetJointPosition};
   ruckig::Ruckig<kNumberOfJoints> trajectory_generator_{0.001};
   ruckig::InputParameter<kNumberOfJoints> trajectory_input_;
   ruckig::OutputParameter<kNumberOfJoints> trajectory_output_;
@@ -110,6 +125,8 @@ private:
       command_subscription_;
   std::atomic_uint64_t command_subscription_generation_{0};
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr reset_service_;
+  rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr
+      parameter_callback_handle_;
 
   std::atomic_bool subscriber_is_active_{false};
   std::atomic_bool reset_cancel_requested_{false};

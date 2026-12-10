@@ -38,7 +38,7 @@ class ControlPlane {
  public:
   explicit ControlPlane(const OperationContext& context,
                         TactileCalibrationTiming timing = TactileCalibrationTiming::production(),
-                        DriverConfig config = {});
+                        DriverConfig config = {}, bool register_parameter_callback = true);
   ~ControlPlane() noexcept;
 
   ControlPlane(const ControlPlane&) = delete;
@@ -50,6 +50,8 @@ class ControlPlane {
                     const rclcpp::CallbackGroup::SharedPtr& tactile_group);
   void stop() noexcept;
   std::function<void(const WujiJointStateFrame&)> feedback_observer() const;
+  rcl_interfaces::msg::SetParametersResult on_set_parameters(
+      const std::vector<rclcpp::Parameter>& parameters);
 
  private:
   void rollback(bool command_started, bool actions_started, bool configuration_started) noexcept;

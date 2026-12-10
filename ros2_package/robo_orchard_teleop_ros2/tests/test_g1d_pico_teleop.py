@@ -220,6 +220,10 @@ def test_g1d_pico_launch_wires_driver_arms_chassis_lift_and_manager():
     assert defaults["has_gripper"] == "true"
     assert defaults["has_head"] == "true"
     assert defaults["release_motion_mode"] == "false"
+    assert defaults["left_reset_joint_position"] == ""
+    assert defaults["right_reset_joint_position"] == ""
+    assert defaults["waist_reset_joint_position"] == ""
+    assert defaults["head_reset_joint_position"] == ""
     assert defaults["stale_timeout_s"] == "0.3"
     assert defaults["lift_joint_name"] == "lift_joint"
     assert defaults["lift_max_position"] == "0.42"
@@ -235,6 +239,27 @@ def test_g1d_pico_launch_wires_driver_arms_chassis_lift_and_manager():
     assert not driver_inc.condition.evaluate(
         _Context(defaults, start_driver="false")
     )
+    reset_ctx = _Context(
+        defaults,
+        left_reset_joint_position="[0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 5.4]",
+        right_reset_joint_position="[0.2, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 5.4]",
+        waist_reset_joint_position="[0.05, 0.0]",
+        head_reset_joint_position="[0.0, -0.1]",
+    )
+    driver_forwarded = {
+        name: value.perform(reset_ctx)
+        for name, value in driver_inc.launch_arguments
+    }
+    assert (
+        driver_forwarded["left_reset_joint_position"]
+        == reset_ctx["left_reset_joint_position"]
+    )
+    assert (
+        driver_forwarded["right_reset_joint_position"]
+        == reset_ctx["right_reset_joint_position"]
+    )
+    assert driver_forwarded["waist_reset_joint_position"] == "[0.05, 0.0]"
+    assert driver_forwarded["head_reset_joint_position"] == "[0.0, -0.1]"
 
     nodes = {
         entity.kwargs["executable"]: entity

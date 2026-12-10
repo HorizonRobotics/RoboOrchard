@@ -39,7 +39,12 @@
 #include <utility>
 #include <vector>
 
+#include <optional>
+
+#include <rcl_interfaces/msg/set_parameters_result.hpp>
 #include <rclcpp/callback_group.hpp>
+#include <rclcpp/node_interfaces/node_parameters_interface.hpp>
+#include <rclcpp/parameter.hpp>
 #include <rclcpp/context.hpp>
 #include <rclcpp/logging.hpp>
 #include <rclcpp/timer.hpp>
@@ -238,6 +243,8 @@ class Hand2Node::Impl {
   sdk::Status register_streams();
   sdk::Status start_control_plane();
   void start_fingertip_streams() noexcept;
+  rcl_interfaces::msg::SetParametersResult on_set_parameters(
+      const std::vector<rclcpp::Parameter>& parameters);
   void start_fault_bridge();
   void request_runtime_failure(std::string reason) noexcept;
   void on_fault_timer() noexcept;
@@ -260,6 +267,9 @@ class Hand2Node::Impl {
   rclcpp::CallbackGroup::SharedPtr tactile_group_;
   rclcpp::TimerBase::SharedPtr fault_timer_;
   rclcpp::TimerBase::SharedPtr fingertip_timer_;
+  mutable std::mutex parameter_mutex_;
+  std::optional<std::vector<double>> pending_reset_joint_position_;
+  rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr parameter_callback_handle_;
   // Guards state_. start_fingertip_streams() holds it for the whole fingertip metadata read,
   // so code that runs while the executor spins must not wait on it.
   mutable std::mutex state_mutex_;
@@ -297,6 +307,10 @@ Hand2Node::Impl::Impl(Hand2Node& node, sdk::Hand2SdkApi sdk_api, Hand2NodeHooks 
   emergency_group_ = node_.create_callback_group(rclcpp::CallbackGroupType::Reentrant);
   fault_group_ = node_.create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
   tactile_group_ = node_.create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+  parameter_callback_handle_ = node_.add_on_set_parameters_callback(
+      [this](const std::vector<rclcpp::Parameter>& parameters) {
+        return on_set_parameters(parameters);
+      });
 }
 
 sdk::Status Hand2Node::Impl::start() {
@@ -402,7 +416,11 @@ void Hand2Node::Impl::stop() noexcept {
       }
     }
     session_.disconnect();
-    control_plane_.reset();
+    {
+      const std::lock_guard<std::mutex> lock(parameter_mutex_);
+      parameter_callback_handle_.reset();
+      control_plane_.reset();
+    }
     registry_.reset();
     fingertip_registry_.reset();
     mapping_.reset();
@@ -756,11 +774,55 @@ sdk::Status Hand2Node::Impl::establish_identity() {
   return sdk::Status::success();
 }
 
+rcl_interfaces::msg::SetParametersResult Hand2Node::Impl::on_set_parameters(
+    const std::vector<rclcpp::Parameter>& parameters) {
+  const std::lock_guard<std::mutex> lock(parameter_mutex_);
+  if (control_plane_ != nullptr) {
+    return control_plane_->on_set_parameters(parameters);
+  }
+  rcl_interfaces::msg::SetParametersResult result;
+  result.successful = false;
+  if (stopping_.load(std::memory_order_acquire) || !operation_gate_.accepting()) {
+    result.reason = "control operations are stopping";
+    return result;
+  }
+  std::optional<std::vector<double>> staged_reset;
+  for (const auto& parameter : parameters) {
+    if (parameter.get_name() != "reset_joint_position") {
+      result.reason = "only reset_joint_position can be updated at runtime";
+      return result;
+    }
+    if (parameter.get_type() != rclcpp::ParameterType::PARAMETER_DOUBLE_ARRAY) {
+      result.reason = "reset_joint_position must be a double array";
+      return result;
+    }
+    const auto& values = parameter.as_double_array();
+    const sdk::Status valid = validate_reset_joint_position(values);
+    if (!valid) {
+      result.reason = valid.message;
+      return result;
+    }
+    staged_reset = values;
+  }
+  if (staged_reset.has_value()) {
+    pending_reset_joint_position_ = std::move(staged_reset);
+  }
+  result.successful = true;
+  return result;
+}
+
 sdk::Status Hand2Node::Impl::register_streams() {
   control::OperationContext context{sdk_, session_, *mapping_, operation_gate_,
                                     node_, node_.get_logger()};
-  control_plane_ = std::make_unique<control::ControlPlane>(
-      context, control::TactileCalibrationTiming::production(), config_);
+  {
+    const std::lock_guard<std::mutex> lock(parameter_mutex_);
+    if (pending_reset_joint_position_.has_value()) {
+      config_.reset_joint_position = *pending_reset_joint_position_;
+      pending_reset_joint_position_.reset();
+    }
+    control_plane_ = std::make_unique<control::ControlPlane>(
+        context, control::TactileCalibrationTiming::production(), config_, false);
+  }
   registry_ = std::make_unique<wuji_driver_common::stream::StreamRegistry>();
   sdk::Status status = registry_->add(std::make_unique<stream::JointStateStream>(
       kJointStateKey, session_.device(), sdk_, node_, *mapping_, control_plane_->feedback_observer()));

@@ -16,6 +16,7 @@
 
 #include "marvin_end_effector_publisher.hpp"
 #include "marvin_forward_kinematics.hpp"
+#include "marvin_reset_targets.hpp"
 #include "marvin_reset_timing.hpp"
 
 #include "MarvinSDK.h"
@@ -168,17 +169,8 @@ std::optional<ControlMode> mode_from_parameter(const std::string & value)
 JointArray vector_to_joint_array(
   const std::vector<double> & values, const std::string & parameter_name)
 {
-  if (values.size() != kJointCount) {
-    throw std::invalid_argument(parameter_name + " must contain seven values");
-  }
-  JointArray result{};
-  for (std::size_t index = 0; index < kJointCount; ++index) {
-    if (!std::isfinite(values[index])) {
-      throw std::invalid_argument(parameter_name + " must contain finite values");
-    }
-    result[index] = values[index];
-  }
-  return result;
+  return robo_orchard_marvin_ros2::vector_to_joint_array_or_throw(
+    values, parameter_name);
 }
 
 ToolDynamicsArray vector_to_tool_dynamics_array(
@@ -280,14 +272,8 @@ public:
       declare_parameter<std::vector<double>>(
         "right_tool_dynamics", {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0}),
       "right_tool_dynamics");
-    reset_targets_[0] = vector_to_joint_array(
-      declare_parameter<std::vector<double>>(
-        "left_reset_joint_position", {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0}),
-      "left_reset_joint_position");
-    reset_targets_[1] = vector_to_joint_array(
-      declare_parameter<std::vector<double>>(
-        "right_reset_joint_position", {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0}),
-      "right_reset_joint_position");
+    reset_targets_ =
+      robo_orchard_marvin_ros2::declare_reset_joint_positions(*this);
     reset_duration_s_ = declare_parameter<double>("reset_duration_s", 10.0);
     reset_goal_tolerance_rad_ =
       declare_parameter<double>("reset_goal_tolerance_rad", degrees_to_radians(1.0));
@@ -569,14 +555,16 @@ private:
           emergency_stop_service_callback(index, *response);
         });
     }
-    reset_all_service_ = create_service<Trigger>(
-      "/robot/reset_ctrl",
-      [this](
-        const Trigger::Request::SharedPtr, Trigger::Response::SharedPtr response)
-      {
-        reset_all_service_callback(*response);
-      },
-      rmw_qos_profile_services_default, reset_callback_group_);
+    parameter_callback_handle_ = add_on_set_parameters_callback(
+      [this](const std::vector<rclcpp::Parameter> & parameters) {
+        std::lock_guard<std::mutex> lock(sdk_mutex_);
+        return robo_orchard_marvin_ros2::apply_reset_parameter_updates(
+          parameters,
+          [this](std::size_t arm_index) {
+            return reset_active_for_arm_unlocked(arm_index);
+          },
+          reset_targets_);
+      });
   }
 
   ControlMode inferred_mode(const ArmContext & arm) const
@@ -713,72 +701,6 @@ private:
     reset_reserved_[arm_index] = false;
     response.success = reset->success;
     response.message = reset->message;
-  }
-
-  void reset_all_service_callback(Trigger::Response & response)
-  {
-    std::unique_lock<std::mutex> lock(sdk_mutex_);
-    if (!connected_) {
-      response.success = false;
-      response.message = "Marvin SDK is not connected";
-      return;
-    }
-    if (!read_feedback_unlocked(false)) {
-      response.success = false;
-      response.message = "dual-arm feedback is unavailable";
-      return;
-    }
-    for (std::size_t index = 0; index < arms_.size(); ++index) {
-      if (!validate_reset_unlocked(index, response.message)) {
-        response.success = false;
-        return;
-      }
-    }
-
-    const auto started_at = std::chrono::steady_clock::now();
-    std::array<std::shared_ptr<ResetExecution>, kArmCount> resets{};
-    for (std::size_t index = 0; index < arms_.size(); ++index) {
-      resets[index] = start_reset_unlocked(index, started_at);
-    }
-
-    while (rclcpp::ok()) {
-      const bool all_finished = std::all_of(
-        resets.begin(), resets.end(),
-        [](const auto & reset) {return reset->finished;});
-      if (all_finished) {
-        break;
-      }
-      reset_condition_.wait_for(lock, 100ms);
-      for (std::size_t index = 0; index < resets.size(); ++index) {
-        const auto & reset = resets[index];
-        if (!reset->finished || reset->success) {
-          continue;
-        }
-        for (std::size_t peer_index = 0; peer_index < resets.size(); ++peer_index) {
-          if (peer_index == index || resets[peer_index]->finished) {
-            continue;
-          }
-          finish_reset_unlocked(
-            resets[peer_index], false,
-            arms_[peer_index].side + " reset aborted because " +
-            arms_[index].side + " reset failed");
-        }
-      }
-    }
-    for (const auto & reset : resets) {
-      if (!reset->finished) {
-        finish_reset_unlocked(
-          reset, false,
-          arms_[reset->arm_index].side + " reset interrupted by shutdown");
-      }
-    }
-    reset_reserved_.fill(false);
-
-    response.success = std::all_of(
-      resets.begin(), resets.end(),
-      [](const auto & reset) {return reset->success;});
-    response.message =
-      "left: " + resets[0]->message + "; right: " + resets[1]->message;
   }
 
   std::optional<JointArray> ordered_positions(
@@ -1731,7 +1653,8 @@ private:
   rclcpp::CallbackGroup::SharedPtr control_callback_group_;
   rclcpp::CallbackGroup::SharedPtr reset_callback_group_;
   rclcpp::TimerBase::SharedPtr control_timer_;
-  rclcpp::Service<Trigger>::SharedPtr reset_all_service_;
+  rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr
+    parameter_callback_handle_;
 };
 
 int main(int argc, char ** argv)

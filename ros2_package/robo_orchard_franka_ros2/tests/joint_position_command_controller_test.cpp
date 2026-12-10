@@ -341,6 +341,13 @@ TEST_F(JointPositionControllerTest, RejectsNonFiniteInitialFeedback) {
 }
 
 TEST_F(JointPositionControllerTest, RejectsInvalidConfiguration) {
+  Controller unconfigured;
+  rclcpp::NodeOptions options;
+  options.use_intra_process_comms(true);
+  ASSERT_EQ(unconfigured.init("unconfigured_controller",
+                              "/franka_controller_test/invalid_config",
+                              options),
+            Return::OK);
   const std::vector<rclcpp::Parameter> invalid{
       rclcpp::Parameter("velocity_limit_scale", 0.0),
       rclcpp::Parameter("velocity_limit_scale",
@@ -352,17 +359,170 @@ TEST_F(JointPositionControllerTest, RejectsInvalidConfiguration) {
       rclcpp::Parameter("max_velocity", std::vector<double>(6, 1.0)),
       rclcpp::Parameter("max_velocity", std::vector<double>(7, 0.0)),
       rclcpp::Parameter("lower_limits", std::vector<double>(7, 10.0)),
+      rclcpp::Parameter("reset_joint_position", std::vector<double>(6, 0.0)),
+      rclcpp::Parameter(
+          "reset_joint_position",
+          std::vector<double>(7, std::numeric_limits<double>::quiet_NaN())),
       rclcpp::Parameter("reset_joint_position", std::vector<double>(7, 10.0)),
   };
   for (const auto &parameter : invalid) {
     SCOPED_TRACE(parameter.get_name());
     const auto original =
-        controller_->get_node()->get_parameter(parameter.get_name());
-    setParameters({parameter});
-    EXPECT_EQ(controller_->on_configure(rclcpp_lifecycle::State{}),
+        unconfigured.get_node()->get_parameter(parameter.get_name());
+    for (const auto &result :
+         unconfigured.get_node()->set_parameters({parameter})) {
+      ASSERT_TRUE(result.successful) << result.reason;
+    }
+    EXPECT_EQ(unconfigured.on_configure(rclcpp_lifecycle::State{}),
               CallbackReturn::ERROR);
-    setParameters({original});
+    for (const auto &result :
+         unconfigured.get_node()->set_parameters({original})) {
+      ASSERT_TRUE(result.successful) << result.reason;
+    }
   }
+}
+
+TEST_F(JointPositionControllerTest, UsesBuiltInDefaultResetJointPosition) {
+  rclcpp::NodeOptions options;
+  options.use_intra_process_comms(true);
+  const std::string ns = "/franka_controller_test/default_reset";
+  auto default_controller = std::make_unique<Controller>();
+  ASSERT_EQ(default_controller->init("controller", ns, options), Return::OK);
+  for (const auto &result : default_controller->get_node()->set_parameters({
+           rclcpp::Parameter("reset_timeout", 2.0),
+       })) {
+    ASSERT_TRUE(result.successful) << result.reason;
+  }
+  ASSERT_EQ(default_controller->configure().id(),
+            lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE);
+
+  Positions default_feedback = kInitial;
+  Positions default_commands{};
+  std::vector<hardware_interface::CommandInterface> cmd_storage;
+  std::vector<hardware_interface::StateInterface> state_storage;
+  cmd_storage.reserve(7);
+  state_storage.reserve(7);
+  std::vector<hardware_interface::LoanedCommandInterface> loaned_cmds;
+  std::vector<hardware_interface::LoanedStateInterface> loaned_states;
+  for (std::size_t i = 0; i < 7; ++i) {
+    cmd_storage.emplace_back("fr3_joint" + std::to_string(i + 1), "position",
+                             &default_commands[i]);
+    loaned_cmds.emplace_back(cmd_storage.back());
+    state_storage.emplace_back("fr3_joint" + std::to_string(i + 1), "position",
+                               &default_feedback[i]);
+    loaned_states.emplace_back(state_storage.back());
+  }
+  default_controller->assign_interfaces(std::move(loaned_cmds),
+                                        std::move(loaned_states));
+
+  auto peer = std::make_shared<rclcpp::Node>("peer", ns, options);
+  auto reset_client = peer->create_client<Trigger>(ns + "/controller/reset_ctrl");
+  rclcpp::executors::SingleThreadedExecutor local_executor;
+  local_executor.add_node(
+      default_controller->get_node()->get_node_base_interface());
+  local_executor.add_node(peer);
+  ASSERT_TRUE(reset_client->wait_for_service(2s));
+
+  ASSERT_EQ(default_controller->get_node()->activate().id(),
+            lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE);
+  int64_t local_time_ns = 1000000;
+  ASSERT_EQ(default_controller->update(
+                rclcpp::Time(local_time_ns),
+                rclcpp::Duration::from_seconds(kPeriod)),
+            Return::OK);
+
+  std::thread spin_thread([&local_executor] { local_executor.spin(); });
+  auto future =
+      reset_client->async_send_request(std::make_shared<Trigger::Request>());
+  const bool finished = waitUntil([&] {
+    for (int i = 0; i < 100; ++i) {
+      local_time_ns += 1000000;
+      EXPECT_EQ(default_controller->update(
+                    rclcpp::Time(local_time_ns),
+                    rclcpp::Duration::from_seconds(kPeriod)),
+                Return::OK);
+    }
+    return future.wait_for(0s) == std::future_status::ready;
+  });
+  ASSERT_TRUE(finished);
+  EXPECT_TRUE(future.get()->success);
+  for (std::size_t i = 0; i < Controller::kDefaultResetJointPosition.size();
+       ++i) {
+    EXPECT_NEAR(default_commands[i], Controller::kDefaultResetJointPosition[i],
+                1e-9)
+        << "joint " << i;
+  }
+
+  default_controller->on_deactivate(rclcpp_lifecycle::State{});
+  local_executor.cancel();
+  spin_thread.join();
+  default_controller->release_interfaces();
+}
+
+TEST_F(JointPositionControllerTest,
+       DynamicResetJointPositionUpdatesAndValidatesAtRuntime) {
+  activate();
+
+  const Positions updated_home{0.2, -0.5, 0.1, -1.6, -0.1, 1.1, 0.2};
+  setParameters({rclcpp::Parameter(
+      "reset_joint_position",
+      std::vector<double>(updated_home.begin(), updated_home.end()))});
+
+  // Reject wrong length, non-finite values, out-of-limits values, wrong type,
+  // startup-only parameters, and mixed atomic batches.
+  const std::vector<std::vector<rclcpp::Parameter>> rejected_batches{
+      {rclcpp::Parameter("reset_joint_position", std::vector<double>(6, 0.0))},
+      {rclcpp::Parameter("reset_joint_position", std::vector<double>(8, 0.0))},
+      {rclcpp::Parameter(
+          "reset_joint_position",
+          std::vector<double>(7, std::numeric_limits<double>::quiet_NaN()))},
+      {rclcpp::Parameter(
+          "reset_joint_position",
+          std::vector<double>(7, std::numeric_limits<double>::infinity()))},
+      {rclcpp::Parameter("reset_joint_position", std::vector<double>(7, -4.0))},
+      {rclcpp::Parameter("reset_joint_position", std::vector<double>(7, 4.0))},
+      {rclcpp::Parameter("reset_joint_position", 0.5)},
+      {rclcpp::Parameter("reset_timeout", 1.0)},
+      {rclcpp::Parameter("max_velocity", std::vector<double>(7, 2.0))},
+      {rclcpp::Parameter(
+           "reset_joint_position",
+           std::vector<double>(kHome.begin(), kHome.end())),
+       rclcpp::Parameter("reset_timeout", 1.0)},
+  };
+  for (std::size_t i = 0; i < rejected_batches.size(); ++i) {
+    SCOPED_TRACE(i);
+    const auto result = controller_->get_node()->set_parameters_atomically(
+        rejected_batches[i]);
+    EXPECT_FALSE(result.successful);
+  }
+  EXPECT_EQ(
+      controller_->get_node()->get_parameter("reset_joint_position").as_double_array(),
+      std::vector<double>(updated_home.begin(), updated_home.end()));
+
+  startExecutor();
+  auto future =
+      reset_client_->async_send_request(std::make_shared<Trigger::Request>());
+  ASSERT_TRUE(waitUntil([this] {
+    EXPECT_EQ(tick(), Return::OK);
+    return commands_[0] > kInitial[0] + 1e-8;
+  }));
+
+  // Reject runtime update while a reset is in progress.
+  const auto busy_result = controller_->get_node()->set_parameters_atomically(
+      {rclcpp::Parameter("reset_joint_position",
+                         std::vector<double>(kHome.begin(), kHome.end()))});
+  EXPECT_FALSE(busy_result.successful);
+  EXPECT_NE(busy_result.reason.find("in progress"), std::string::npos);
+
+  ASSERT_TRUE(waitUntil([&] {
+    for (int i = 0; i < 50; ++i) {
+      EXPECT_EQ(tick(), Return::OK);
+    }
+    return future.wait_for(0s) == std::future_status::ready;
+  }));
+  EXPECT_TRUE(future.get()->success);
+  stopExecutor();
+  expectPositions(updated_home);
 }
 
 TEST_F(JointPositionControllerTest, ResetRejectsInactiveController) {

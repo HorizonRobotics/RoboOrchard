@@ -30,6 +30,7 @@ find_package(geometry_msgs REQUIRED)
 find_package(kdl_parser REQUIRED)
 find_package(nav_msgs REQUIRED)
 find_package(orocos_kdl REQUIRED)
+find_package(rcl_interfaces REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(std_srvs REQUIRED)
@@ -44,6 +45,7 @@ ament_target_dependencies(
   geometry_msgs
   kdl_parser
   nav_msgs
+  rcl_interfaces
   rclcpp
   sensor_msgs
   std_srvs

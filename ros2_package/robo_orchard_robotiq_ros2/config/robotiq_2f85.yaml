@@ -13,3 +13,4 @@
     force_fraction: 0.1
     use_fake: false
     auto_enable: false
+    # reset_joint_position defaults to the node's built-in open target; uncomment to override.

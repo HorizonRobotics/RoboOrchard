@@ -8,6 +8,7 @@ endif()
 find_package(ament_cmake REQUIRED)
 find_package(ament_index_cpp REQUIRED)
 find_package(geometry_msgs REQUIRED)
+find_package(rcl_interfaces REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(robo_orchard_marvin_msg_ros2 REQUIRED)
 find_package(sensor_msgs REQUIRED)
@@ -127,6 +128,7 @@ ament_target_dependencies(
   marvin_driver_node
   ament_index_cpp
   geometry_msgs
+  rcl_interfaces
   rclcpp
   robo_orchard_marvin_msg_ros2
   sensor_msgs
@@ -152,6 +154,7 @@ install(FILES third_party/marvin_sdk/LICENSE
 
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
+  find_package(ament_cmake_pytest REQUIRED)
   find_package(ament_lint_auto REQUIRED)
   find_package(tf2_msgs REQUIRED)
   # third_party/AMENT_IGNORE keeps the vendored SDK out of the linters that
@@ -163,7 +166,7 @@ if(BUILD_TESTING)
   #           The CI container has no route there and the fetch returns empty.
   # flake8 is dropped for an unrelated reason: it runs the apt flake8 4.0.1,
   # which dies loading plugins when CI's pip pulls a pycodestyle newer than
-  # 2.8. Our Python is covered by ruff and by ament_pep257(launch) below.
+  # 2.8. Our Python is covered by ruff and by ament_pep257(launch tests) below.
   set(AMENT_LINT_AUTO_EXCLUDE
     ament_cmake_pep257
     ament_cmake_xmllint
@@ -178,6 +181,21 @@ if(BUILD_TESTING)
     target_include_directories(marvin_reset_timing_test PRIVATE
       ${CMAKE_CURRENT_SOURCE_DIR}/src)
   endif()
+  ament_add_gtest(
+    marvin_reset_targets_test
+    tests/marvin_reset_targets_test.cpp
+    APPEND_ENV ROS_LOCALHOST_ONLY=1)
+  if(TARGET marvin_reset_targets_test)
+    target_compile_features(marvin_reset_targets_test PUBLIC cxx_std_17)
+    target_compile_options(
+      marvin_reset_targets_test PRIVATE ${MARVIN_DRIVER_WARNING_FLAGS})
+    target_include_directories(marvin_reset_targets_test PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    ament_target_dependencies(
+      marvin_reset_targets_test rcl_interfaces rclcpp)
+  endif()
+  ament_add_pytest_test(
+    marvin_launch_config_test tests/test_marvin_launch_config.py TIMEOUT 60)
   ament_add_gtest(
     marvin_forward_kinematics_test
     tests/marvin_forward_kinematics_test.cpp

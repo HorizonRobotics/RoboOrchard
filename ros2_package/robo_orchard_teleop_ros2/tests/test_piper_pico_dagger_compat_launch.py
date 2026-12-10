@@ -42,6 +42,15 @@ class _LaunchConfiguration:
     def __init__(self, name):
         self.name = name
 
+    def perform(self, context):
+        return context[self.name]
+
+
+class _OpaqueFunction:
+    def __init__(self, function, args=()):
+        self.function = function
+        self.args = args
+
 
 class _PathJoinSubstitution:
     def __init__(self, substitutions):
@@ -69,6 +78,7 @@ def _load_module():
     launch_module.LaunchDescription = _LaunchDescription
     launch_actions = types.ModuleType("launch.actions")
     launch_actions.DeclareLaunchArgument = _DeclareLaunchArgument
+    launch_actions.OpaqueFunction = _OpaqueFunction
     launch_substitutions = types.ModuleType("launch.substitutions")
     launch_substitutions.LaunchConfiguration = _LaunchConfiguration
     launch_substitutions.PathJoinSubstitution = _PathJoinSubstitution
@@ -118,15 +128,27 @@ def _load_module():
     return module
 
 
-def _nodes(description):
-    return [
-        entity for entity in description.entities if isinstance(entity, _Node)
-    ]
+def _nodes(description, **overrides):
+    context = {
+        entity.name: entity.default_value
+        for entity in description.entities
+        if isinstance(entity, _DeclareLaunchArgument)
+    }
+    context.update(overrides)
+    expanded = []
+    for entity in description.entities:
+        if isinstance(entity, _OpaqueFunction):
+            expanded.extend(entity.function(context, *entity.args))
+        else:
+            expanded.append(entity)
+    return [entity for entity in expanded if isinstance(entity, _Node)]
 
 
-def _node_by_name(description, name):
+def _node_by_name(description, name, **overrides):
     return next(
-        node for node in _nodes(description) if node.kwargs["name"] == name
+        node
+        for node in _nodes(description, **overrides)
+        if node.kwargs["name"] == name
     )
 
 
@@ -203,13 +225,13 @@ def test_launch_declares_arguments_and_one_manager() -> None:
         _launch_argument_by_name(
             description, "left_reset_joint_position"
         ).default_value
-        == "[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]"
+        == ""
     )
     assert (
         _launch_argument_by_name(
             description, "right_reset_joint_position"
         ).default_value
-        == "[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]"
+        == ""
     )
     assert [node.kwargs["name"] for node in _nodes(description)] == [
         "control_manager",
@@ -241,8 +263,18 @@ def test_launch_wires_reset_joint_position_to_controllers():
     module = _load_module()
     description = module.generate_launch_description()
 
-    left = _node_by_name(description, "robot_left_controller")
-    right = _node_by_name(description, "robot_right_controller")
+    for name in ("robot_left_controller", "robot_right_controller"):
+        default_node = _node_by_name(description, name)
+        assert (
+            "reset_joint_position" not in default_node.kwargs["parameters"][0]
+        )
+
+    overrides = {
+        "left_reset_joint_position": "[0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]",
+        "right_reset_joint_position": "[0.2, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]",
+    }
+    left = _node_by_name(description, "robot_left_controller", **overrides)
+    right = _node_by_name(description, "robot_right_controller", **overrides)
 
     left_reset = left.kwargs["parameters"][0]["reset_joint_position"]
     right_reset = right.kwargs["parameters"][0]["reset_joint_position"]

@@ -43,7 +43,9 @@ def _launch_instances(context):
     actions = []
     for instance in resolve_wuji_launch_instances(context, dagger=False):
         override_topic = f"/{instance.hand_name}/control/override"
-        actions.extend(build_wuji_pair_actions(instance, override_topic))
+        actions.extend(
+            build_wuji_pair_actions(instance, override_topic, context)
+        )
     return actions
 
 
@@ -58,6 +60,12 @@ def generate_launch_description():
             "driver_config_file": LaunchConfiguration("driver_config_file"),
             "auto_enable_side": LaunchConfiguration("auto_enable_side"),
             "auto_enable_mode": LaunchConfiguration("auto_enable_mode"),
+            "left_reset_joint_position": LaunchConfiguration(
+                "left_reset_joint_position"
+            ),
+            "right_reset_joint_position": LaunchConfiguration(
+                "right_reset_joint_position"
+            ),
             "control_manager_config_file": LaunchConfiguration(
                 "control_manager_config_file"
             ),
@@ -118,6 +126,24 @@ def generate_launch_description():
             DeclareLaunchArgument("auto_enable_side", default_value="both"),
             DeclareLaunchArgument(
                 "auto_enable_mode", default_value="joint_impedance"
+            ),
+            DeclareLaunchArgument(
+                "left_reset_joint_position",
+                default_value="",
+                description=(
+                    "Optional seven-element left arm reset joint target in "
+                    "radians for /robot/left/reset_ctrl; empty preserves the "
+                    "node/YAML default."
+                ),
+            ),
+            DeclareLaunchArgument(
+                "right_reset_joint_position",
+                default_value="",
+                description=(
+                    "Optional seven-element right arm reset joint target in "
+                    "radians for /robot/right/reset_ctrl; empty preserves the "
+                    "node/YAML default."
+                ),
             ),
             DeclareLaunchArgument(
                 "keyboard_control_side",

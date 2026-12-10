@@ -23,6 +23,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
+import yaml
 
 PACKAGE_PATH = Path(__file__).parents[1]
 
@@ -121,6 +122,73 @@ def test_setup_uses_launch_gains_and_is_registered_before_start(
         and action.args[0] == "robot_config_file"
     )
     assert config_argument.kwargs["default_value"] == ""
+    reset_argument = next(
+        action
+        for action in actions
+        if isinstance(action, module.DeclareLaunchArgument)
+        and action.args[0] == "reset_joint_position"
+    )
+    assert reset_argument.kwargs["default_value"] == ""
+    robot_nodes_action = next(
+        action
+        for action in actions
+        if isinstance(action, module.OpaqueFunction)
+        and action.kwargs["function"].__name__ == "_create_robot_nodes"
+    )
+    module.xacro.process_file = lambda *_args, **_kwargs: (
+        types.SimpleNamespace(toprettyxml=lambda **_kw: "<robot/>")
+    )
+    module.IfCondition = lambda _cfg: types.SimpleNamespace(
+        evaluate=lambda _ctx: False
+    )
+
+    default_nodes = robot_nodes_action.kwargs["function"](
+        types.SimpleNamespace(
+            perform_substitution=lambda sub: (
+                "" if sub.args[0] == "reset_joint_position" else "fr3"
+            )
+        ),
+        *robot_nodes_action.kwargs["args"],
+    )
+    control_node = next(
+        node
+        for node in default_nodes
+        if isinstance(node, module.Node)
+        and node.kwargs["executable"] == "ros2_control_node"
+    )
+    assert len(control_node.kwargs["parameters"]) == 3
+    assert "reset_joint_position" not in control_node.kwargs["parameters"][2]
+
+    custom_nodes = robot_nodes_action.kwargs["function"](
+        types.SimpleNamespace(
+            perform_substitution=lambda sub: (
+                "[0.1, -0.5, 0.0, -2.0, 0.0, 1.5, 0.8]"
+                if sub.args[0] == "reset_joint_position"
+                else "fr3"
+            )
+        ),
+        *robot_nodes_action.kwargs["args"],
+    )
+    custom_control_node = next(
+        node
+        for node in custom_nodes
+        if isinstance(node, module.Node)
+        and node.kwargs["executable"] == "ros2_control_node"
+    )
+    assert len(custom_control_node.kwargs["parameters"]) == 4
+    scoped_yaml = yaml.safe_load(
+        Path(custom_control_node.kwargs["parameters"][3]).read_text(
+            encoding="utf-8"
+        )
+    )
+    assert scoped_yaml == {
+        "/**/joint_position_command_controller": {
+            "ros__parameters": {
+                "reset_joint_position": [0.1, -0.5, 0.0, -2.0, 0.0, 1.5, 0.8]
+            }
+        }
+    }
+
     registration = _registration_action(module, actions)
     [handler] = registration.kwargs["function"](
         types.SimpleNamespace(launch_configurations={})
@@ -309,16 +377,27 @@ def test_controller_config_applies_in_driver_namespace(namespace):
     rclpy = pytest.importorskip("rclpy")
     from rclpy.context import Context
 
+    module = _load_launch_module()
+    scoped_override = module._write_scoped_reset_params(
+        [0.1, -0.5, 0.0, -2.0, 0.0, 1.5, 0.8]
+    )
     context = Context()
     config = PACKAGE_PATH / "config/fr3_controllers.yaml"
     rclpy.init(
-        args=["--ros-args", "--params-file", str(config)], context=context
+        args=[
+            "--ros-args",
+            "--params-file",
+            str(config),
+            "--params-file",
+            scoped_override,
+        ],
+        context=context,
     )
     try:
         for name, parameter in (
             ("controller_manager", "joint_position_command_controller.type"),
             ("franka_robot_state_broadcaster", "publish_rate"),
-            ("joint_position_command_controller", "reset_joint_position"),
+            ("joint_position_command_controller", "reset_service"),
         ):
             node = rclpy.create_node(
                 name,
@@ -328,6 +407,20 @@ def test_controller_config_applies_in_driver_namespace(namespace):
             )
             try:
                 assert node.has_parameter(parameter)
+                if name == "joint_position_command_controller":
+                    assert node.get_parameter(
+                        "reset_joint_position"
+                    ).value == [
+                        0.1,
+                        -0.5,
+                        0.0,
+                        -2.0,
+                        0.0,
+                        1.5,
+                        0.8,
+                    ]
+                else:
+                    assert not node.has_parameter("reset_joint_position")
             finally:
                 node.destroy_node()
     finally:

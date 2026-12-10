@@ -14,9 +14,14 @@
 # implied. See the License for the specific language governing
 # permissions and limitations under the License.
 
+import ast
+import atexit
+import math
 import os
+import tempfile
 
 import xacro
+import yaml
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchContext, LaunchDescription
 from launch.actions import (
@@ -31,6 +36,55 @@ from launch.events.process import ProcessExited
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
+
+
+def _parse_reset_joint_position(raw: str) -> list[float]:
+    try:
+        parsed = ast.literal_eval(raw)
+    except (SyntaxError, ValueError) as exc:
+        raise ValueError(
+            f"Expected float list for reset_joint_position, got {raw!r}"
+        ) from exc
+    if not isinstance(parsed, (list, tuple)) or not parsed:
+        raise ValueError(
+            "Expected non-empty float list for reset_joint_position, "
+            f"got {raw!r}"
+        )
+    values: list[float] = []
+    for item in parsed:
+        if isinstance(item, bool) or not isinstance(item, (int, float)):
+            raise ValueError(
+                "Expected numeric elements in reset_joint_position, "
+                f"got {raw!r}"
+            )
+        numeric = float(item)
+        if not math.isfinite(numeric):
+            raise ValueError(
+                f"Expected finite floats in reset_joint_position, got {raw!r}"
+            )
+        values.append(numeric)
+    return values
+
+
+def _write_scoped_reset_params(values: list[float]) -> str:
+    payload = {
+        "/**/joint_position_command_controller": {
+            "ros__parameters": {
+                "reset_joint_position": values,
+            }
+        }
+    }
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        prefix="franka_reset_params_",
+        suffix=".yaml",
+        delete=False,
+        encoding="utf-8",
+    ) as handle:
+        yaml.safe_dump(payload, handle, sort_keys=False)
+        path = handle.name
+    atexit.register(lambda p=path: os.path.exists(p) and os.unlink(p))
+    return path
 
 
 def _create_robot_nodes(
@@ -63,10 +117,26 @@ def _create_robot_nodes(
         "config",
         f"{arm_id_value}_controllers.yaml",
     )
+    raw_reset = context.perform_substitution(
+        LaunchConfiguration("reset_joint_position")
+    ).strip()
+    reset_params_path = (
+        _write_scoped_reset_params(_parse_reset_joint_position(raw_reset))
+        if raw_reset
+        else ""
+    )
 
     joint_state_sources = ["franka/joint_states"]
     if gripper_enabled:
         joint_state_sources.append(f"{arm_id_value}_gripper/joint_states")
+
+    control_parameters: list[object] = [
+        controllers_path,
+        {"robot_description": robot_description},
+        {"arm_id": arm_id},
+    ]
+    if reset_params_path:
+        control_parameters.append(reset_params_path)
 
     nodes = [
         Node(
@@ -79,11 +149,7 @@ def _create_robot_nodes(
         Node(
             package="controller_manager",
             executable="ros2_control_node",
-            parameters=[
-                controllers_path,
-                {"robot_description": robot_description},
-                {"arm_id": arm_id},
-            ],
+            parameters=control_parameters,
             remappings=[("joint_states", "franka/joint_states")],
             output={"stdout": "screen", "stderr": "screen"},
             on_exit=Shutdown(),
@@ -218,6 +284,15 @@ def generate_launch_description() -> LaunchDescription:
                 description=(
                     "Seven joint stiffness gains in joint1..joint7 order "
                     "(Nm/rad); applied before position-controller activation."
+                ),
+            ),
+            DeclareLaunchArgument(
+                "reset_joint_position",
+                default_value="",
+                description=(
+                    "Optional seven-element reset joint target in radians "
+                    "for reset_ctrl; empty preserves the controller/YAML "
+                    "default."
                 ),
             ),
             DeclareLaunchArgument(

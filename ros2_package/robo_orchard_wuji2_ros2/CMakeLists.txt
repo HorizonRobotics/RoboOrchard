@@ -3,6 +3,7 @@ project(robo_orchard_wuji2_ros2 LANGUAGES CXX)
 
 find_package(ament_cmake REQUIRED)
 find_package(nlohmann_json REQUIRED)
+find_package(rcl_interfaces REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
@@ -36,7 +37,7 @@ target_include_directories(wuji_hand2_driver_impl PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>)
 target_compile_features(wuji_hand2_driver_impl PUBLIC cxx_std_17)
 ament_target_dependencies(wuji_hand2_driver_impl PUBLIC
-  rclcpp sensor_msgs std_msgs std_srvs wuji_msgs)
+  rcl_interfaces rclcpp sensor_msgs std_msgs std_srvs wuji_msgs)
 target_link_libraries(wuji_hand2_driver_impl PUBLIC
   wuji_driver_common_stream WujiSdk::C PRIVATE nlohmann_json::nlohmann_json)
 
@@ -63,13 +64,15 @@ if(BUILD_TESTING)
   foreach(test_name hand2_session command_and_actions
       configuration_and_calibration fingertip_stream hand2_streams hand2_startup)
     ament_add_gtest(test_${test_name} test/unit/test_${test_name}.cpp
-      test/fake_sdk/fake_hand2_sdk.cpp)
+      test/fake_sdk/fake_hand2_sdk.cpp
+      ENV ROS_DOMAIN_ID=180 ROS_LOCALHOST_ONLY=1)
     target_include_directories(test_${test_name} PRIVATE test)
     target_link_libraries(test_${test_name} wuji_hand2_driver_impl)
     set_tests_properties(test_${test_name} PROPERTIES RUN_SERIAL TRUE)
   endforeach()
   ament_add_gtest(test_hand2_node test/fake_sdk/test_hand2_node.cpp
-    test/fake_sdk/fake_hand2_sdk.cpp)
+    test/fake_sdk/fake_hand2_sdk.cpp
+    ENV ROS_DOMAIN_ID=180 ROS_LOCALHOST_ONLY=1)
   target_include_directories(test_hand2_node PRIVATE test)
   target_link_libraries(test_hand2_node wuji_hand2_driver_impl)
   set_tests_properties(test_hand2_node PROPERTIES RUN_SERIAL TRUE)
@@ -80,8 +83,12 @@ if(BUILD_TESTING)
   target_link_libraries(wuji_hand2_test_node PRIVATE wuji_hand2_driver_impl)
   ament_add_pytest_test(test_launch test/test_launch.py)
   ament_add_pytest_test(test_process test/test_process.py
-    ENV "WUJI_HAND2_TEST_NODE=$<TARGET_FILE:wuji_hand2_test_node>"
+    ENV
+      "WUJI_HAND2_TEST_NODE=$<TARGET_FILE:wuji_hand2_test_node>"
+      "ROS_DOMAIN_ID=180"
+      "ROS_LOCALHOST_ONLY=1"
     TIMEOUT 20)
+  set_tests_properties(test_process PROPERTIES RUN_SERIAL TRUE)
 endif()
 
 ament_package()

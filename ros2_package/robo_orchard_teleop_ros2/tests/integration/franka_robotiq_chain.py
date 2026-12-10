@@ -194,7 +194,7 @@ def main() -> None:
         harness.create_subscription(
             JointState, "/robotiq/joint_states", feedback.append, 10
         )
-        activate = harness.create_client(Trigger, "/robotiq/activate")
+        enable_ctrl = harness.create_client(Trigger, "/robotiq/enable_ctrl")
         takeover = harness.create_client(Trigger, "/robot/control/takeover")
         stop = harness.create_client(Trigger, "/robot/control/stop")
         grip, trigger, live = 0.0, 0.5, True
@@ -242,7 +242,7 @@ def main() -> None:
             assert future.done() and future.result().success
 
         spin(0.4)
-        call(activate)
+        call(enable_ctrl)
         call(takeover)
         spin(0.3)
         grip = 1.0

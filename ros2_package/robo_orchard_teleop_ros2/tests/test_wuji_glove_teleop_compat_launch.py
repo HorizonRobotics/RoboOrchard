@@ -68,10 +68,18 @@ def test_every_declared_hand2_setting_is_forwarded(dagger):
         for entity in description.entities
         if isinstance(entity, _DeclareLaunchArgument)
     }
+    assert defaults["hand2_reset_joint_position"] == ""
+    assert defaults["hand2_left_reset_joint_position"] == ""
+    assert defaults["hand2_right_reset_joint_position"] == ""
     hand2_defaults = {
         name.removeprefix("hand2_"): value
         for name, value in defaults.items()
         if name.startswith("hand2_")
+        and name
+        not in {
+            "hand2_left_reset_joint_position",
+            "hand2_right_reset_joint_position",
+        }
     }
     context = {
         **defaults,
@@ -422,3 +430,40 @@ def test_all_single_hand2_entries_keep_automatic_discovery(
     )
     assert len(actions) == 2
     assert dict(actions[0].launch_arguments)["serial_number"] == ""
+
+
+@pytest.mark.parametrize(
+    "filename",
+    [
+        "wuji_glove_teleop_compat.launch.py",
+        "wuji_glove_dagger_compat.launch.py",
+        "marvin_wuji_keyboard_teleop.launch.py",
+    ],
+)
+def test_hand2_per_side_reset_joint_position_overrides_shared_setting(
+    filename: str,
+) -> None:
+    module = load_launch_module(LAUNCH_PATH.with_name(filename), filename)
+    left_pose = str([0.1] * 20)
+    shared_pose = str([0.2] * 20)
+    context = _context(
+        hand_side="left,right",
+        hand_model="wuji_hand_2",
+        hand_serial_number="000123,000456",
+        algo_topic="",
+        hand2_reset_joint_position=shared_pose,
+        hand2_left_reset_joint_position=left_pose,
+        hand2_right_reset_joint_position="",
+    )
+    actions = module._launch_instances(context)
+    left_hand = dict(actions[0].launch_arguments)
+    right_hand = dict(actions[2].launch_arguments)
+    assert (
+        left_hand["reset_joint_position"].name
+        == "hand2_left_reset_joint_position"
+    )
+    assert left_hand["reset_joint_position"].perform(context) == left_pose
+    assert (
+        right_hand["reset_joint_position"].name == "hand2_reset_joint_position"
+    )
+    assert right_hand["reset_joint_position"].perform(context) == shared_pose

@@ -15,12 +15,16 @@
 # permissions and limitations under the License.
 
 
+import math
 import time
+from collections.abc import Sequence
 from enum import IntEnum
 
 import rclpy
 from geometry_msgs.msg import PoseStamped, TransformStamped
+from rcl_interfaces.msg import SetParametersResult
 from rclpy.node import Node
+from rclpy.parameter import Parameter
 from sensor_msgs.msg import JointState
 from std_srvs.srv import Trigger
 from tf2_ros import TransformBroadcaster
@@ -38,6 +42,47 @@ from robo_orchard_piper_ros2.ros_bridge import (
     switch_piper_ctrl_mode,
     validate_joint_names,
 )
+
+PIPER_RESET_DOF = 7
+PIPER_RESET_LIMITS: tuple[tuple[float, float], ...] = (
+    (-2.618, 2.618),
+    (0.0, 3.14),
+    (-2.967, 0.0),
+    (-1.745, 1.745),
+    (-1.22, 1.22),
+    (-2.0944, 2.0944),
+    (0.0, 0.1),
+)
+
+
+def _validate_reset_joint_position(values: object) -> list[float]:
+    if (
+        not isinstance(values, Sequence)
+        or isinstance(values, (str, bytes))
+        or len(values) != PIPER_RESET_DOF
+    ):
+        raise ValueError(
+            "reset_joint_position must contain 7 finite floats "
+            "(6 arm joints + gripper)"
+        )
+    validated: list[float] = []
+    for index, (item, (lower, upper)) in enumerate(
+        zip(values, PIPER_RESET_LIMITS, strict=True)
+    ):
+        if isinstance(item, bool) or not isinstance(item, (int, float)):
+            raise ValueError(
+                "reset_joint_position elements must be numeric floats"
+            )
+        numeric = float(item)
+        if not math.isfinite(numeric):
+            raise ValueError("reset_joint_position elements must be finite")
+        if numeric < lower or numeric > upper:
+            raise ValueError(
+                f"reset_joint_position[{index}] must be within "
+                f"[{lower}, {upper}]"
+            )
+        validated.append(numeric)
+    return validated
 
 
 class CanControlMode(IntEnum):
@@ -123,18 +168,12 @@ class PiperSingleControlNode(Node):
             .get_parameter_value()
             .bool_value
         )
-        self.reset_joint_position = list(
-            self.get_parameter("reset_joint_position")
-            .get_parameter_value()
-            .double_array_value
+        self.reset_joint_position = _validate_reset_joint_position(
+            self.get_parameter("reset_joint_position").value
         )
-        if len(self.reset_joint_position) != 7:
-            self.get_logger().error(
-                "reset_joint_position must have 7 values "
-                "(6 joints + gripper), got "
-                f"{len(self.reset_joint_position)}. Falling back to zeros."
-            )
-            self.reset_joint_position = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        self._parameter_cb_handle = self.add_on_set_parameters_callback(
+            self._on_set_parameters
+        )
 
         self.get_logger().info(
             f"can_port = {self.can_port}, "
@@ -183,11 +222,41 @@ class PiperSingleControlNode(Node):
         )
 
         # Start subscription thread
-        self.create_subscription(
+        self._joint_cmd_sub = self.create_subscription(
             JointState, "joint_cmd", self.joint_callback, 1
         )
 
         self.timer = self.create_timer(1 / 200.0, self.publish_callback)
+
+    def _on_set_parameters(
+        self, parameters: list[Parameter]
+    ) -> SetParametersResult:
+        staged: list[float] | None = None
+        for parameter in parameters:
+            if parameter.name != "reset_joint_position":
+                return SetParametersResult(
+                    successful=False,
+                    reason=(
+                        "Only reset_joint_position can be updated at runtime"
+                    ),
+                )
+            param_type = getattr(parameter, "type_", None)
+            if (
+                param_type is not None
+                and param_type != Parameter.Type.DOUBLE_ARRAY
+            ):
+                return SetParametersResult(
+                    successful=False,
+                    reason="reset_joint_position must be a double array",
+                )
+            try:
+                staged = _validate_reset_joint_position(parameter.value)
+            except ValueError as exc:
+                return SetParametersResult(successful=False, reason=str(exc))
+
+        if staged is not None:
+            self.reset_joint_position = staged
+        return SetParametersResult(successful=True)
 
     def is_controlable(self):
         ctrl_mode = self.piper.GetArmStatus().arm_status.ctrl_mode
@@ -293,6 +362,7 @@ class PiperSingleControlNode(Node):
     ):
         """Service callback to reset the arm control."""
         self.get_logger().info("Received request to reset arm.")
+
         if not self.is_controlable():
             ctrl_mode = self.piper.GetArmStatus().arm_status.ctrl_mode
             if ctrl_mode == CanControlMode.TEACH_MODE:
@@ -316,10 +386,10 @@ class PiperSingleControlNode(Node):
             return response
 
         control_freq = 200.0  # Hz
+        target_joint_state = list(self.reset_joint_position)
 
         def _gen_reset_traj():
             cur_joint_state = get_arm_state(self.piper, self.joint_names)
-            target_joint_state = self.reset_joint_position
             elapsed_time = 3.0  # seconds
             num_steps = int(elapsed_time * control_freq)
             traj = []
@@ -329,7 +399,7 @@ class PiperSingleControlNode(Node):
                     + (target_joint_state[i] - cur_joint_state.position[i])
                     * (step + 1)
                     / num_steps
-                    for i in range(7)
+                    for i in range(PIPER_RESET_DOF)
                 ]
                 msg = JointState()
                 msg.position = interp_state
@@ -356,6 +426,12 @@ class PiperSingleControlNode(Node):
             self.get_logger().error(f"Error while resetting arm: {e}")
             response.success = False
             response.message = f"An unexpected error occurred: {e}"
+        finally:
+            if getattr(self, "_joint_cmd_sub", None) is not None:
+                self.destroy_subscription(self._joint_cmd_sub)
+                self._joint_cmd_sub = self.create_subscription(
+                    JointState, "joint_cmd", self.joint_callback, 1
+                )
         return response
 
 

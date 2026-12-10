@@ -96,6 +96,10 @@ def test_g1d_feetech_launch_topology_and_optional_driver():
     assert defaults["auto_enable_side"] == "both"
     assert defaults["auto_enable_waist"] == "false"
     assert defaults["auto_enable_head"] == "false"
+    assert defaults["left_reset_joint_position"] == ""
+    assert defaults["right_reset_joint_position"] == ""
+    assert defaults["waist_reset_joint_position"] == ""
+    assert defaults["head_reset_joint_position"] == ""
     assert defaults["enable_keyboard"] == "false"
 
     for required in (
@@ -365,6 +369,10 @@ def test_g1d_feetech_launch_forwards_7dof_flange_only_driver_arguments():
         auto_enable_side="left",
         auto_enable_waist="true",
         auto_enable_head="true",
+        left_reset_joint_position="[0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]",
+        right_reset_joint_position="[0.2, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]",
+        waist_reset_joint_position="[0.05, 0.0]",
+        head_reset_joint_position="[0.0, 0.1]",
     )
     driver_group = next(
         entity for entity in desc.entities if isinstance(entity, GroupAction)
@@ -382,6 +390,16 @@ def test_g1d_feetech_launch_forwards_7dof_flange_only_driver_arguments():
     assert forwarded["auto_enable_side"] == "left"
     assert forwarded["auto_enable_waist"] == "true"
     assert forwarded["auto_enable_head"] == "true"
+    assert (
+        forwarded["left_reset_joint_position"]
+        == "[0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]"
+    )
+    assert (
+        forwarded["right_reset_joint_position"]
+        == "[0.2, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]"
+    )
+    assert forwarded["waist_reset_joint_position"] == "[0.05, 0.0]"
+    assert forwarded["head_reset_joint_position"] == "[0.0, 0.1]"
 
     manager_node = next(
         entity

@@ -14,13 +14,62 @@
 # implied. See the License for the specific language governing
 # permissions and limitations under the License.
 
-from typing import List
+from typing import Any, List
 
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument
+from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
+
+
+def _single_controller_node(context: Any, side: str) -> Node:
+    parameters: dict[str, Any] = {
+        "joint_names": ParameterValue(
+            LaunchConfiguration(f"{side}_joint_names"),
+            value_type=List[str],
+        ),
+        "can_port": LaunchConfiguration(f"{side}_can_port"),
+        "base_frame_id": ParameterValue(
+            LaunchConfiguration(f"{side}_base_frame_id"), value_type=str
+        ),
+        "ee_frame_id": ParameterValue(
+            LaunchConfiguration(f"{side}_ee_frame_id"), value_type=str
+        ),
+        "publish_ee_tf": ParameterValue(
+            LaunchConfiguration("publish_ee_tf"), value_type=bool
+        ),
+        "auto_enable_arm_ctrl": True,
+        "gripper_exist": True,
+        "enable_mit_ctrl": LaunchConfiguration("enable_mit_control_mode"),
+    }
+    reset_arg = f"{side}_reset_joint_position"
+    if LaunchConfiguration(reset_arg).perform(context).strip():
+        parameters["reset_joint_position"] = ParameterValue(
+            LaunchConfiguration(reset_arg),
+            value_type=List[float],
+        )
+    return Node(
+        package="robo_orchard_piper_ros2",
+        executable="single_ctrl",
+        name=f"robot_{side}_single_controller",
+        namespace=f"/robot/{side}",
+        output="screen",
+        emulate_tty=True,
+        parameters=[parameters],
+        remappings=[
+            (f"/robot/{side}/status", f"/puppet/status_{side}"),
+            (f"/robot/{side}/ee_pose", f"/puppet/end_pose_{side}"),
+            (f"/robot/{side}/joint_state", f"/puppet/joint_{side}"),
+        ],
+    )
+
+
+def _create_controller_nodes(context: Any) -> list[Node]:
+    return [
+        _single_controller_node(context, "left"),
+        _single_controller_node(context, "right"),
+    ]
 
 
 def generate_launch_description():
@@ -37,7 +86,6 @@ def generate_launch_description():
         )
         for side in ("left", "right")
     ]
-    # --- Declare Launch Arguments ---
     left_can_port_arg = DeclareLaunchArgument(
         "left_can_port",
         default_value="can_left",
@@ -80,18 +128,18 @@ def generate_launch_description():
     )
     left_reset_joint_position_arg = DeclareLaunchArgument(
         "left_reset_joint_position",
-        default_value="[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]",
+        default_value="",
         description=(
-            "Left arm reset target: 6 joint angles (rad) + gripper. Used "
-            "by the single_ctrl reset_ctrl service."
+            "Optional left arm reset target: 6 joint angles (rad) + gripper; "
+            "empty preserves the single_ctrl node default."
         ),
     )
     right_reset_joint_position_arg = DeclareLaunchArgument(
         "right_reset_joint_position",
-        default_value="[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]",
+        default_value="",
         description=(
-            "Right arm reset target: 6 joint angles (rad) + gripper. See "
-            "left_reset_joint_position."
+            "Optional right arm reset target: 6 joint angles (rad) + gripper; "
+            "empty preserves the single_ctrl node default."
         ),
     )
     control_manager_config_file_arg = DeclareLaunchArgument(
@@ -99,7 +147,6 @@ def generate_launch_description():
         description="Control Manager configuration file.",
     )
 
-    # --- Node Definitions ---
     control_manager_node = Node(
         package="robo_orchard_control_manager_ros2",
         executable="control_manager_node",
@@ -111,93 +158,10 @@ def generate_launch_description():
             {"config_file": LaunchConfiguration("control_manager_config_file")}
         ],
     )
-    left_controller_node = Node(
-        package="robo_orchard_piper_ros2",
-        executable="single_ctrl",
-        name="robot_left_single_controller",
-        namespace="/robot/left",
-        output="screen",
-        emulate_tty=True,
-        parameters=[
-            {
-                "joint_names": ParameterValue(
-                    LaunchConfiguration("left_joint_names"),
-                    value_type=List[str],
-                ),
-                "can_port": LaunchConfiguration("left_can_port"),
-                "base_frame_id": ParameterValue(
-                    LaunchConfiguration("left_base_frame_id"), value_type=str
-                ),
-                "ee_frame_id": ParameterValue(
-                    LaunchConfiguration("left_ee_frame_id"), value_type=str
-                ),
-                "publish_ee_tf": ParameterValue(
-                    LaunchConfiguration("publish_ee_tf"), value_type=bool
-                ),
-                "auto_enable_arm_ctrl": True,
-                "gripper_exist": True,
-                "enable_mit_ctrl": LaunchConfiguration(
-                    "enable_mit_control_mode"
-                ),
-                "reset_joint_position": ParameterValue(
-                    LaunchConfiguration("left_reset_joint_position"),
-                    value_type=List[float],
-                ),
-            }
-        ],
-        remappings=[
-            ("/robot/left/status", "/puppet/status_left"),
-            ("/robot/left/ee_pose", "/puppet/end_pose_left"),
-            ("/robot/left/joint_state", "/puppet/joint_left"),
-        ],
-    )
-    right_controller_node = Node(
-        package="robo_orchard_piper_ros2",
-        executable="single_ctrl",
-        name="robot_right_single_controller",
-        namespace="/robot/right",
-        output="screen",
-        emulate_tty=True,
-        parameters=[
-            {
-                "joint_names": ParameterValue(
-                    LaunchConfiguration("right_joint_names"),
-                    value_type=List[str],
-                ),
-                "can_port": LaunchConfiguration("right_can_port"),
-                "base_frame_id": ParameterValue(
-                    LaunchConfiguration("right_base_frame_id"), value_type=str
-                ),
-                "ee_frame_id": ParameterValue(
-                    LaunchConfiguration("right_ee_frame_id"), value_type=str
-                ),
-                "publish_ee_tf": ParameterValue(
-                    LaunchConfiguration("publish_ee_tf"), value_type=bool
-                ),
-                "auto_enable_arm_ctrl": True,
-                "gripper_exist": True,
-                "enable_mit_ctrl": LaunchConfiguration(
-                    "enable_mit_control_mode"
-                ),
-                "reset_joint_position": ParameterValue(
-                    LaunchConfiguration("right_reset_joint_position"),
-                    value_type=List[float],
-                ),
-            }
-        ],
-        remappings=[
-            ("/robot/right/status", "/puppet/status_right"),
-            ("/robot/right/ee_pose", "/puppet/end_pose_right"),
-            ("/robot/right/joint_state", "/puppet/joint_right"),
-        ],
-    )
 
-    # --- Create the Launch Description ---
-    # The launch description is a container for all the actions to be executed.
     return LaunchDescription(
         [
             *joint_names_args,
-            # Add the declared arguments
             left_can_port_arg,
             right_can_port_arg,
             left_base_frame_id_arg,
@@ -209,9 +173,7 @@ def generate_launch_description():
             left_reset_joint_position_arg,
             right_reset_joint_position_arg,
             control_manager_config_file_arg,
-            # Add the nodes to be launched
             control_manager_node,
-            left_controller_node,
-            right_controller_node,
+            OpaqueFunction(function=_create_controller_nodes),
         ]
     )

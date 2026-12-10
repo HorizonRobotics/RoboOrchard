@@ -89,6 +89,18 @@ def generate_launch_description() -> LaunchDescription:
                     "auto_enable_head": LaunchConfiguration(
                         "auto_enable_head"
                     ),
+                    "left_reset_joint_position": LaunchConfiguration(
+                        "left_reset_joint_position"
+                    ),
+                    "right_reset_joint_position": LaunchConfiguration(
+                        "right_reset_joint_position"
+                    ),
+                    "waist_reset_joint_position": LaunchConfiguration(
+                        "waist_reset_joint_position"
+                    ),
+                    "head_reset_joint_position": LaunchConfiguration(
+                        "head_reset_joint_position"
+                    ),
                 }.items(),
                 condition=IfCondition(start_driver),
             )
@@ -149,6 +161,18 @@ def generate_launch_description() -> LaunchDescription:
             DeclareLaunchArgument("auto_enable_side", default_value="both"),
             DeclareLaunchArgument("auto_enable_waist", default_value="false"),
             DeclareLaunchArgument("auto_enable_head", default_value="false"),
+            DeclareLaunchArgument(
+                "left_reset_joint_position", default_value=""
+            ),
+            DeclareLaunchArgument(
+                "right_reset_joint_position", default_value=""
+            ),
+            DeclareLaunchArgument(
+                "waist_reset_joint_position", default_value=""
+            ),
+            DeclareLaunchArgument(
+                "head_reset_joint_position", default_value=""
+            ),
             DeclareLaunchArgument(
                 "bridge_config_file",
                 description=(

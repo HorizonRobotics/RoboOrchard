@@ -140,6 +140,35 @@ Wuji glove launches (including DAgger and Marvin combinations) require
 For example, use `hand_model:=wuji_hand_2`, `hand_side:=left,right` and
 `hand_serial_number:=000123,000456`. A single Hand2 supports automatic discovery.
 
+Teleop launches forward optional `reset_joint_position` override arguments to
+the underlying hardware drivers. Every launch argument defaults to `""`, which
+omits the launch override and preserves each driver's node/YAML default (while
+still supporting runtime updates via `ros2 param set`):
+- **Piper**: `left_reset_joint_position` and `right_reset_joint_position` on
+  2-arm launches (including `hexfellow_piper_pico_teleop_compat.launch.py` via
+  scoped inheritance), plus `left_master_reset_joint_position` and
+  `right_master_reset_joint_position` on 4-arm `piper_dagger_compat.launch.py`
+  and `piper_aloha_compat.launch.py`.
+- **Franka + Robotiq** (`franka_pico_teleop.launch.py`):
+  `reset_joint_position` (7-DoF arm rad) and `robotiq_reset_joint_position`
+  (single-element opening in m when `enable_robotiq:=true`).
+  [config/franka_robotiq_manager.example.yaml](config/franka_robotiq_manager.example.yaml)
+  wires `/robot/franka/reset_ctrl` and `/robotiq/reset_ctrl` into
+  `reset_services` (`enable_services` stays `[]` because Robotiq activation may
+  sweep the fingers and `TAKEOVER` does not invoke `enable_services`; call
+  `/robotiq/enable_ctrl` once or set `auto_enable:=true` before teleop or
+  reset, and use `/robotiq/disable_ctrl` to disable gripper motion).
+- **Marvin** (`marvin_pico_teleop.launch.py`,
+  `marvin_wuji_keyboard_teleop.launch.py`): `left_reset_joint_position` and
+  `right_reset_joint_position` (7-DoF M6S home poses in rad).
+- **Unitree G1-D / G1-D Plus** (`g1d_pico_teleop.launch.py`,
+  `g1d_feetech_teleop.launch.py`): `left_reset_joint_position`,
+  `right_reset_joint_position`, `waist_reset_joint_position`, and
+  `head_reset_joint_position`.
+- **Wuji Hand2**: shared `hand2_reset_joint_position` plus per-side
+  `hand2_left_reset_joint_position` and `hand2_right_reset_joint_position`
+  overrides on Wuji glove and Marvin + Wuji launches.
+
 Pico launches accept the startup parameter `teleop_frequency_hz` for the
 control loop (IK where applicable and command publication). Defaults remain
 30 Hz, or 90 Hz for Franka; its optional Robotiq uses

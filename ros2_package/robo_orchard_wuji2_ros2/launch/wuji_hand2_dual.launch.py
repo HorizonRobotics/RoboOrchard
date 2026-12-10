@@ -28,7 +28,9 @@ from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 
 
-def _validate_selectors(context: LaunchContext) -> None:
+def _create_dual_hands(
+    context: LaunchContext, single_launch: Path, option_names: tuple[str, ...]
+) -> list[GroupAction]:
     for side in ("left", "right"):
         if not any(
             LaunchConfiguration(f"{side}_{selector}").perform(context).strip()
@@ -39,6 +41,45 @@ def _validate_selectors(context: LaunchContext) -> None:
                 f"{side}_serial_number; automatic discovery is only "
                 "supported by the single-hand launch."
             )
+
+    hands: list[GroupAction] = []
+    for side in ("left", "right"):
+        side_reset = (
+            LaunchConfiguration(f"{side}_reset_joint_position")
+            .perform(context)
+            .strip()
+        )
+        reset_value: str | LaunchConfiguration = (
+            side_reset
+            if side_reset
+            else LaunchConfiguration("reset_joint_position")
+        )
+        hands.append(
+            GroupAction(
+                scoped=True,
+                actions=[
+                    IncludeLaunchDescription(
+                        PythonLaunchDescriptionSource(str(single_launch)),
+                        launch_arguments={
+                            "hand_name": f"hand_{side}",
+                            "hand_side": side,
+                            "endpoint": LaunchConfiguration(
+                                f"{side}_endpoint"
+                            ),
+                            "serial_number": LaunchConfiguration(
+                                f"{side}_serial_number"
+                            ),
+                            **{
+                                name: LaunchConfiguration(name)
+                                for name in option_names
+                            },
+                            "reset_joint_position": reset_value,
+                        }.items(),
+                    ),
+                ],
+            )
+        )
+    return hands
 
 
 def generate_launch_description() -> LaunchDescription:
@@ -58,39 +99,26 @@ def generate_launch_description() -> LaunchDescription:
         "reset_timeout_s": "5.0",
         "reset_feedback_timeout_s": "0.2",
         "reset_position_tolerance": "0.2",
-        "reset_joint_position": str([0.0] * 20),
+        "reset_joint_position": "",
     }
+    shared_option_names = tuple(
+        name for name in options if name != "reset_joint_position"
+    )
     arguments = [
         DeclareLaunchArgument(f"{side}_{selector}", default_value="")
         for side in ("left", "right")
-        for selector in ("endpoint", "serial_number")
+        for selector in ("endpoint", "serial_number", "reset_joint_position")
     ]
     arguments.extend(
         DeclareLaunchArgument(name, default_value=value)
         for name, value in options.items()
     )
-    hands = [
-        GroupAction(
-            scoped=True,
-            actions=[
-                IncludeLaunchDescription(
-                    PythonLaunchDescriptionSource(str(single_launch)),
-                    launch_arguments={
-                        "hand_name": f"hand_{side}",
-                        "hand_side": side,
-                        "endpoint": LaunchConfiguration(f"{side}_endpoint"),
-                        "serial_number": LaunchConfiguration(
-                            f"{side}_serial_number"
-                        ),
-                        **{
-                            name: LaunchConfiguration(name) for name in options
-                        },
-                    }.items(),
-                ),
-            ],
-        )
-        for side in ("left", "right")
-    ]
     return LaunchDescription(
-        [*arguments, OpaqueFunction(function=_validate_selectors), *hands]
+        [
+            *arguments,
+            OpaqueFunction(
+                function=_create_dual_hands,
+                args=[single_launch, shared_option_names],
+            ),
+        ]
     )

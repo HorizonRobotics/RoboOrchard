@@ -57,6 +57,12 @@ Optional launch arguments are:
 - `auto_enable_side`: `none` (default), `left`, `right`, or `both`.
 - `auto_enable_mode`: `position`, `joint_impedance`, or `joint_drag`; required
   when `auto_enable_side` is not `none`.
+- `left_reset_joint_position`: optional seven-element left arm reset target in
+  radians; defaults to `""`, preserving the node/YAML M6S home posture
+  `[-1.040426397546044, 1.2204749291001127, 1.3772794572389973, -2.1170258463883616, 1.6675827913433194, -0.11657486664641793, 0.04081839070213138]`.
+- `right_reset_joint_position`: optional seven-element right arm reset target in
+  radians; defaults to `""`, preserving the node/YAML M6S home posture
+  `[1.040426397546044, 1.2204749291001127, -1.3772794572389973, -2.1170258463883616, -1.6675827913433194, -0.11657486664641793, -0.04081839070213138]`.
 
 The driver configuration also accepts `enable_ctrl_mode`, which selects the
 mode used by each per-arm `enable_ctrl` facade and defaults to
@@ -150,23 +156,27 @@ publisher uses a different parent link.
 
 ### Reset services
 
-The per-arm `reset_ctrl` services block until the requested arm reaches its
-configured reset position or the operation fails. Left and right requests may
-run concurrently:
+The per-arm `/robot/left/reset_ctrl` and `/robot/right/reset_ctrl` services
+block until the requested arm reaches its configured reset position or the
+operation fails. Left and right requests are independent and may run
+concurrently:
 
 ```bash
+ros2 service call /robot/left/reset_ctrl std_srvs/srv/Trigger '{}'
 ros2 service call /robot/right/reset_ctrl std_srvs/srv/Trigger '{}'
 ```
 
-The aggregate service validates both arms before moving either one, starts both
-trajectories with the same timestamp, and blocks until both complete:
+`left_reset_joint_position` and `right_reset_joint_position` default to the M6S
+home postures built into `marvin_driver_node`, validate every joint against the
+M6S URDF position limits, can be overridden in YAML or at launch, and can be
+updated dynamically at runtime via `ros2 param set` when the corresponding arm
+does not have a reset in progress (see [`config/control_manager.example.yaml`](config/control_manager.example.yaml)
+for Control Manager wiring):
 
 ```bash
-ros2 service call /robot/reset_ctrl std_srvs/srv/Trigger '{}'
+ros2 param set /marvin_driver_node right_reset_joint_position \
+  "[1.040426397546044, 1.2204749291001127, -1.3772794572389973, -2.1170258463883616, -1.6675827913433194, -0.11657486664641793, -0.04081839070213138]"
 ```
-
-If either arm fails during an aggregate reset, the peer reset is aborted and
-the response reports both results.
 
 Reset is accepted only in position or joint impedance mode. It is rejected in
 idle or joint drag mode, while the requested arm is moving, or while that arm

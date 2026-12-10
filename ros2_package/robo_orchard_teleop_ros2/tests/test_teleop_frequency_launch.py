@@ -43,11 +43,15 @@ def _launch(filename, **overrides):
         if isinstance(entity, DeclareLaunchArgument)
     }
     context = _Context(defaults, **overrides)
-    if filename == "franka_pico_teleop.launch.py":
-        factory = next(
-            entity for entity in entities if isinstance(entity, OpaqueFunction)
-        )
-        entities = [*entities, *factory.function(context)]
+    expanded = []
+    for entity in entities:
+        if isinstance(entity, OpaqueFunction) and (
+            filename != "marvin_wuji_keyboard_teleop.launch.py"
+        ):
+            expanded.extend(entity.function(context, *entity.args))
+        else:
+            expanded.append(entity)
+    entities = expanded
     return entities, defaults, context
 
 

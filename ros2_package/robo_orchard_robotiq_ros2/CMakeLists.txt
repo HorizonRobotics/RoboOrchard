@@ -26,7 +26,8 @@ if(BUILD_TESTING)
   target_include_directories(robotiq_driver_test PRIVATE src)
   ament_target_dependencies(robotiq_driver_test sensor_msgs)
   target_link_libraries(robotiq_driver_test Robotiq::grippers)
-  ament_add_gtest(robotiq_node_test tests/robotiq_node_test.cpp)
+  ament_add_gtest(robotiq_node_test tests/robotiq_node_test.cpp
+    ENV ROS_DOMAIN_ID=179 ROS_LOCALHOST_ONLY=1)
   target_compile_features(robotiq_node_test PRIVATE cxx_std_17)
   target_include_directories(robotiq_node_test PRIVATE src)
   ament_target_dependencies(robotiq_node_test

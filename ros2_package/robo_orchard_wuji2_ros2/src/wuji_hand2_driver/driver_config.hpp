@@ -46,6 +46,7 @@ struct DriverConfig {
   double reset_position_tolerance{0.2};
 };
 
+sdk::Status validate_reset_joint_position(const std::vector<double>& values);
 void declare_driver_parameters(rclcpp::Node& node);
 sdk::Status read_driver_config(const rclcpp::Node& node, DriverConfig& output);
 

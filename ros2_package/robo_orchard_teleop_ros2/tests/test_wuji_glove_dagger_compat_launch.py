@@ -132,7 +132,9 @@ def test_launch_defaults_instance_arguments_to_side_derivation():
         ("hand2_publish_joint_diagnostics", "true"),
         ("hand2_publish_imu", "true"),
         ("hand2_publish_fingertip_tactile", "false"),
-        ("hand2_reset_joint_position", str([0.0] * 20)),
+        ("hand2_reset_joint_position", ""),
+        ("hand2_left_reset_joint_position", ""),
+        ("hand2_right_reset_joint_position", ""),
         ("hand2_reset_duration_s", "2.0"),
         ("hand2_reset_timeout_s", "5.0"),
     ):

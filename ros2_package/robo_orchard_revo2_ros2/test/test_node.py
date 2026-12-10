@@ -27,6 +27,7 @@ from sensor_msgs.msg import JointState
 from std_srvs.srv import Trigger
 
 from robo_orchard_revo2_ros2.driver import (
+    FakeRevo2Client,
     Revo2DeviceInfo,
     Revo2MotorStatus,
 )
@@ -34,7 +35,10 @@ from robo_orchard_revo2_ros2.kinematics import (
     REVO2_JOINT_LIMITS_RAD,
     default_joint_names,
 )
-from robo_orchard_revo2_ros2.node import Revo2DriverNode
+from robo_orchard_revo2_ros2.node import (
+    DEFAULT_RESET_JOINT_POSITION,
+    Revo2DriverNode,
+)
 
 
 @pytest.fixture(scope="module")
@@ -65,7 +69,7 @@ def test_revo2_driver_node_pub_sub_services_and_diagnostics(
             Parameter("auto_enable", value=False),
             Parameter("poll_frequency_hz", value=100.0),
             Parameter(
-                "reset_positions_rad", value=[0.0, 0.5, 0.0, 0.0, 0.0, 0.0]
+                "reset_joint_position", value=[0.0, 0.5, 0.0, 0.0, 0.0, 0.0]
             ),
         ],
     )
@@ -142,7 +146,7 @@ def test_revo2_driver_node_pub_sub_services_and_diagnostics(
         for got, exp in zip(received_states[-1].position, target, strict=True):
             assert math.isclose(got, exp, abs_tol=1e-2)
 
-        # Reset service drives fingers to reset_positions_rad.
+        # Reset service drives fingers to reset_joint_position.
         reset_fut = reset_cli.call_async(Trigger.Request())
         assert _spin_until(executor, reset_fut.done)
         assert reset_fut.result().success is True
@@ -158,6 +162,27 @@ def test_revo2_driver_node_pub_sub_services_and_diagnostics(
             ),
         )
 
+        # Dynamic runtime update of reset_joint_position drives next reset.
+        updated_reset = [0.2, 0.9, 0.3, 0.3, 0.3, 0.3]
+        set_res = driver.set_parameters(
+            [Parameter("reset_joint_position", value=updated_reset)]
+        )
+        assert set_res[0].successful is True
+        assert driver.reset_joint_position == updated_reset
+
+        reset_fut2 = reset_cli.call_async(Trigger.Request())
+        assert _spin_until(executor, reset_fut2.done)
+        assert reset_fut2.result().success is True
+        assert _spin_until(
+            executor,
+            lambda: all(
+                math.isclose(got, exp, abs_tol=1e-2)
+                for got, exp in zip(
+                    received_states[-1].position, updated_reset, strict=True
+                )
+            ),
+        )
+
         # Disable service blocks subsequent commands.
         disable_fut = disable_cli.call_async(Trigger.Request())
         assert _spin_until(executor, disable_fut.done)
@@ -167,6 +192,105 @@ def test_revo2_driver_node_pub_sub_services_and_diagnostics(
         executor.remove_node(probe)
         executor.remove_node(driver)
         probe.destroy_node()
+        driver.destroy_node()
+
+
+def test_revo2_reset_joint_position_validation_and_dynamic_guards(
+    rclpy_runtime,
+) -> None:
+    default_driver = Revo2DriverNode(
+        parameter_overrides=[Parameter("use_fake", value=True)]
+    )
+    try:
+        assert default_driver.reset_joint_position == list(
+            DEFAULT_RESET_JOINT_POSITION
+        )
+    finally:
+        default_driver.destroy_node()
+
+    invalid_startup_values = [
+        [0.0] * 5,
+        [0.0] * 7,
+        [float("nan"), 0.0, 0.0, 0.0, 0.0, 0.0],
+        [float("inf"), 0.0, 0.0, 0.0, 0.0, 0.0],
+        [-0.01, 0.0, 0.0, 0.0, 0.0, 0.0],
+        [REVO2_JOINT_LIMITS_RAD[0] + 0.01, 0.0, 0.0, 0.0, 0.0, 0.0],
+    ]
+    for bad_value in invalid_startup_values:
+        with pytest.raises(ValueError, match="reset_joint_position"):
+            Revo2DriverNode(
+                parameter_overrides=[
+                    Parameter("use_fake", value=True),
+                    Parameter("reset_joint_position", value=bad_value),
+                ]
+            )
+
+    driver = Revo2DriverNode(
+        client=FakeRevo2Client(),
+        parameter_overrides=[
+            Parameter("hand_side", value="left"),
+            Parameter(
+                "reset_joint_position", value=[0.1, 0.6, 0.2, 0.2, 0.2, 0.2]
+            ),
+        ],
+    )
+    try:
+        baseline = list(driver.reset_joint_position)
+
+        # Reject non-reset startup-only parameters and mixed atomic batches.
+        assert (
+            driver.set_parameters([Parameter("command_speed", value=500)])[
+                0
+            ].successful
+            is False
+        )
+        assert (
+            driver.set_parameters_atomically(
+                [
+                    Parameter(
+                        "reset_joint_position",
+                        value=[0.2, 0.5, 0.1, 0.1, 0.1, 0.1],
+                    ),
+                    Parameter("command_speed", value=500),
+                ]
+            ).successful
+            is False
+        )
+
+        # Reject wrong length, non-finite, negative, out-of-range, wrong type.
+        invalid_runtime_params = [
+            Parameter("reset_joint_position", Parameter.Type.DOUBLE_ARRAY, []),
+            Parameter("reset_joint_position", value=[0.0] * 5),
+            Parameter(
+                "reset_joint_position",
+                value=[float("nan"), 0.0, 0.0, 0.0, 0.0, 0.0],
+            ),
+            Parameter(
+                "reset_joint_position",
+                value=[-0.01, 0.0, 0.0, 0.0, 0.0, 0.0],
+            ),
+            Parameter(
+                "reset_joint_position",
+                value=[
+                    0.0,
+                    REVO2_JOINT_LIMITS_RAD[1] + 0.01,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                ],
+            ),
+            Parameter("reset_joint_position", value=0.5),
+        ]
+        for bad_param in invalid_runtime_params:
+            res = driver.set_parameters([bad_param])
+            assert res[0].successful is False
+            assert driver.reset_joint_position == baseline
+
+        resp = driver._on_reset_ctrl(Trigger.Request(), Trigger.Response())
+        assert resp.success is True
+        assert driver.reset_joint_position == baseline
+    finally:
         driver.destroy_node()
 
 

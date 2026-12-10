@@ -4,6 +4,20 @@ This package includes the ros2 control node of the piper arm.
 
 Adapt from the original [piper_ros](https://github.com/agilexrobotics/piper_ros)
 
+## Single-arm services and reset posture
+
+`single_ctrl` exposes `enable_ctrl` and `reset_ctrl` (`std_srvs/srv/Trigger`).
+`reset_ctrl` smoothly interpolates the arm from its measured state to
+`reset_joint_position` over 3 seconds when CAN control is enabled and flushes
+any `joint_cmd` queued in DDS while the blocking reset ran before returning.
+
+`reset_joint_position` (`double[]`, built-in default
+`[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]`: 6 arm joints in radians within
+`[[-2.618, 2.618], [0.0, 3.14], [-2.967, 0.0], [-1.745, 1.745], [-1.22, 1.22], [-2.0944, 2.0944]]`
+plus gripper opening in `[0.0, 0.1]` m) is validated on startup and can be
+updated dynamically at runtime via `ros2 param set`. All other parameters are
+startup-only.
+
 ## Single-arm feedback and TF
 
 `single_ctrl` publishes the SDK end-effector feedback on `ee_pose`

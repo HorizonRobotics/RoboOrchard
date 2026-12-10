@@ -154,6 +154,16 @@ def test_both_arms_follow_the_keyboard_by_default():
     assert arguments["auto_enable_mode"].default_value == "joint_impedance"
     marvin = _include_by_file(description, "marvin_pico_teleop.launch.py")
     forwarded = dict(marvin.launch_arguments)
+    assert arguments["left_reset_joint_position"].default_value == ""
+    assert arguments["right_reset_joint_position"].default_value == ""
     assert forwarded["auto_enable_side"].name == "auto_enable_side"
     assert forwarded["auto_enable_mode"].name == "auto_enable_mode"
+    assert (
+        forwarded["left_reset_joint_position"].name
+        == "left_reset_joint_position"
+    )
+    assert (
+        forwarded["right_reset_joint_position"].name
+        == "right_reset_joint_position"
+    )
     assert "hand2_auto_enable" not in forwarded

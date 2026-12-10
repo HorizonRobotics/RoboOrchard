@@ -120,6 +120,22 @@ def generate_launch_description() -> LaunchDescription:
             description="Enable command execution on startup for both hands.",
         ),
         DeclareLaunchArgument(
+            "left_reset_joint_position",
+            default_value="",
+            description=(
+                "Optional 6-element reset joint target in radians for left; "
+                "empty preserves the node/YAML default."
+            ),
+        ),
+        DeclareLaunchArgument(
+            "right_reset_joint_position",
+            default_value="",
+            description=(
+                "Optional 6-element reset joint target in radians for right; "
+                "empty preserves the node/YAML default."
+            ),
+        ),
+        DeclareLaunchArgument(
             "config_file",
             default_value=default_config,
             description="Shared YAML parameter file for both hands.",
@@ -136,6 +152,9 @@ def generate_launch_description() -> LaunchDescription:
             "slave_id": LaunchConfiguration("left_slave_id"),
             "use_fake": LaunchConfiguration("use_fake"),
             "auto_enable": LaunchConfiguration("auto_enable"),
+            "reset_joint_position": LaunchConfiguration(
+                "left_reset_joint_position"
+            ),
             "config_file": LaunchConfiguration("config_file"),
         }.items(),
     )
@@ -150,6 +169,9 @@ def generate_launch_description() -> LaunchDescription:
             "slave_id": LaunchConfiguration("right_slave_id"),
             "use_fake": LaunchConfiguration("use_fake"),
             "auto_enable": LaunchConfiguration("auto_enable"),
+            "reset_joint_position": LaunchConfiguration(
+                "right_reset_joint_position"
+            ),
             "config_file": LaunchConfiguration("config_file"),
         }.items(),
     )

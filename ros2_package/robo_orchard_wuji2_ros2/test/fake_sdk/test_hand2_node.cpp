@@ -725,5 +725,108 @@ TEST_F(Hand2NodeTest, NoMatchingSideRetriesDiscoveryBeforeSelectingUniqueMatch) 
   node->stop();
 }
 
+TEST_F(Hand2NodeTest, DynamicResetJointPositionUpdatesAtRuntimeAndRejectsStartupOnlyParameters) {
+  std::array<WujiJointStateEntry, 20> entries{};
+  auto frame = complete_joint_state(entries, 0.3F);
+  fake_.set_synchronous_joint_state(WUJI_FRAME_KIND_OK, &frame);
+  auto node = make_node({rclcpp::Parameter("reset_position_tolerance", 0.01)});
+  ASSERT_TRUE(node->start());
+
+  // Startup-only parameters and invalid reset_joint_position values are rejected once started.
+  const auto rejected_startup = node->set_parameters({rclcpp::Parameter("auto_enable", true)});
+  ASSERT_EQ(rejected_startup.size(), 1U);
+  EXPECT_FALSE(rejected_startup.front().successful);
+  EXPECT_FALSE(node->get_parameter("auto_enable").as_bool());
+
+  const auto rejected_invalid =
+      node->set_parameters({rclcpp::Parameter("reset_joint_position", std::vector<double>(5, 0.0))});
+  ASSERT_EQ(rejected_invalid.size(), 1U);
+  EXPECT_FALSE(rejected_invalid.front().successful);
+
+  // Updating reset_joint_position to 0.3 matches current fresh feedback, so reset_ctrl succeeds
+  // immediately without needing to send commands.
+  const std::vector<double> updated(20, 0.3);
+  const auto accepted = node->set_parameters({rclcpp::Parameter("reset_joint_position", updated)});
+  ASSERT_EQ(accepted.size(), 1U);
+  ASSERT_TRUE(accepted.front().successful) << accepted.front().reason;
+  EXPECT_EQ(node->get_parameter("reset_joint_position").as_double_array(), updated);
+
+  auto peer = std::make_shared<rclcpp::Node>("dynamic_reset_peer");
+  auto client = peer->create_client<std_srvs::srv::Trigger>("/reset_ctrl");
+  rclcpp::executors::MultiThreadedExecutor executor(rclcpp::ExecutorOptions{}, 3U);
+  executor.add_node(node);
+  executor.add_node(peer);
+  {
+    ExecutorSpinGuard spinning(executor);
+    ASSERT_TRUE(client->wait_for_service(1s));
+    auto future = client->async_send_request(std::make_shared<std_srvs::srv::Trigger::Request>());
+    ASSERT_EQ(future.wait_for(1s), std::future_status::ready);
+    EXPECT_TRUE(future.get()->success);
+    EXPECT_EQ(fake_.count("send_joint_commands"), 0U);
+  }
+  executor.remove_node(peer);
+  executor.remove_node(node);
+  node->stop();
+}
+
+TEST_F(Hand2NodeTest, PreStartAndConnectWindowParameterUpdatesGuardAndSyncToControlPlane) {
+  std::array<WujiJointStateEntry, 20> entries{};
+  auto frame = complete_joint_state(entries, 0.4F);
+  fake_.set_synchronous_joint_state(WUJI_FRAME_KIND_OK, &frame);
+  auto node = make_node({rclcpp::Parameter("reset_position_tolerance", 0.01)});
+
+  // Before start(), startup-only and invalid reset_joint_position updates are already rejected.
+  const auto pre_startup_only = node->set_parameters({rclcpp::Parameter("auto_enable", true)});
+  ASSERT_EQ(pre_startup_only.size(), 1U);
+  EXPECT_FALSE(pre_startup_only.front().successful);
+  EXPECT_FALSE(node->get_parameter("auto_enable").as_bool());
+
+  const auto pre_invalid =
+      node->set_parameters({rclcpp::Parameter("reset_joint_position", std::vector<double>(4, 0.0))});
+  ASSERT_EQ(pre_invalid.size(), 1U);
+  EXPECT_FALSE(pre_invalid.front().successful);
+
+  // Valid update before start() is accepted; a later update during connect retry also lands in
+  // ControlPlane after read_driver_config() has already run.
+  ASSERT_TRUE(
+      node->set_parameters({rclcpp::Parameter("reset_joint_position", std::vector<double>(20, 0.2))})
+          .front()
+          .successful);
+
+  fake_.set_connect_replies(
+      {{WUJI_STATUS_ERR_TIMEOUT, "timeout", false, 10ms}, {WUJI_STATUS_OK, {}, false, 10ms}},
+      [this, &node](std::chrono::milliseconds elapsed) {
+        clock_.advance(elapsed);
+        EXPECT_FALSE(node->set_parameters({rclcpp::Parameter("connect_timeout", 2.0)})
+                         .front()
+                         .successful);
+        EXPECT_TRUE(node->set_parameters(
+                            {rclcpp::Parameter("reset_joint_position", std::vector<double>(20, 0.4))})
+                        .front()
+                        .successful);
+      });
+
+  ASSERT_TRUE(node->start());
+  EXPECT_EQ(node->get_parameter("reset_joint_position").as_double_array(),
+            std::vector<double>(20, 0.4));
+
+  auto peer = std::make_shared<rclcpp::Node>("preconnect_reset_peer");
+  auto client = peer->create_client<std_srvs::srv::Trigger>("/reset_ctrl");
+  rclcpp::executors::MultiThreadedExecutor executor(rclcpp::ExecutorOptions{}, 3U);
+  executor.add_node(node);
+  executor.add_node(peer);
+  {
+    ExecutorSpinGuard spinning(executor);
+    ASSERT_TRUE(client->wait_for_service(1s));
+    auto future = client->async_send_request(std::make_shared<std_srvs::srv::Trigger::Request>());
+    ASSERT_EQ(future.wait_for(1s), std::future_status::ready);
+    EXPECT_TRUE(future.get()->success);
+    EXPECT_EQ(fake_.count("send_joint_commands"), 0U);
+  }
+  executor.remove_node(peer);
+  executor.remove_node(node);
+  node->stop();
+}
+
 }  // namespace
 }  // namespace wuji_hand2_driver

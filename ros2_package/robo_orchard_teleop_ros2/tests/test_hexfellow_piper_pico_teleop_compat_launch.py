@@ -16,6 +16,7 @@
 
 from collections import Counter
 from pathlib import Path
+from typing import List
 from xml.etree import ElementTree
 
 import pytest
@@ -24,6 +25,7 @@ from launch_stubs import (
     GroupAction,
     IncludeLaunchDescription,
     Node,
+    OpaqueFunction,
     load_launch_module,
 )
 
@@ -98,7 +100,13 @@ def test_composition_has_one_bridge_manager_and_all_adapters(
             for name, value in overrides.items()
         }
         context = {**defaults, **caller, **forwarded}
+        expanded = []
         for entity in entities:
+            if isinstance(entity, OpaqueFunction):
+                expanded.extend(entity.function(context, *entity.args))
+            else:
+                expanded.append(entity)
+        for entity in expanded:
             if not isinstance(entity, Node):
                 continue
             node = entity.kwargs
@@ -149,6 +157,8 @@ def test_driver_and_manager_arguments_reach_existing_nodes(components):
     caller = {
         "left_can_port": "can_test_left",
         "right_can_port": "can_test_right",
+        "left_reset_joint_position": "[0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]",
+        "right_reset_joint_position": "[0.2, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]",
         "chassis_url": "192.0.2.10:8439",
         "lift_url": "192.0.2.11:8439",
         "control_manager_config_file": "/example/control_manager.json",
@@ -171,7 +181,13 @@ def test_driver_and_manager_arguments_reach_existing_nodes(components):
             for name, value in overrides.items()
         }
         context = {**defaults, **caller, **forwarded}
+        expanded = []
         for entity in entities:
+            if isinstance(entity, OpaqueFunction):
+                expanded.extend(entity.function(context, *entity.args))
+            else:
+                expanded.append(entity)
+        for entity in expanded:
             if isinstance(entity, IncludeLaunchDescription):
                 location = entity.source.location.substitutions
                 assert location[0].package == "hex_device_ros_wrapper"
@@ -180,6 +196,8 @@ def test_driver_and_manager_arguments_reach_existing_nodes(components):
                 for name in caller.keys() - {
                     "left_can_port",
                     "right_can_port",
+                    "left_reset_joint_position",
+                    "right_reset_joint_position",
                     "control_manager_config_file",
                 }:
                     assert arguments[name].perform(context) == caller[name]
@@ -194,15 +212,24 @@ def test_driver_and_manager_arguments_reach_existing_nodes(components):
                     continue
                 parameters = node.get("parameters", [{}])[0]
                 if node["executable"] == "single_ctrl":
-                    drivers[node["namespace"]] = parameters[
-                        "can_port"
-                    ].perform(context)
+                    reset_param = parameters["reset_joint_position"]
+                    assert reset_param.value_type == List[float]
+                    drivers[node["namespace"]] = (
+                        parameters["can_port"].perform(context),
+                        reset_param.value.perform(context),
+                    )
                 elif node["executable"] == "control_manager_node":
                     assert node["namespace"] == "/robot/control"
                     managers.append(parameters["config_file"].perform(context))
     assert drivers == {
-        "/robot/left": caller["left_can_port"],
-        "/robot/right": caller["right_can_port"],
+        "/robot/left": (
+            caller["left_can_port"],
+            caller["left_reset_joint_position"],
+        ),
+        "/robot/right": (
+            caller["right_can_port"],
+            caller["right_reset_joint_position"],
+        ),
     }
     assert managers == [caller["control_manager_config_file"]]
     assert len(vendor_launches) == 1

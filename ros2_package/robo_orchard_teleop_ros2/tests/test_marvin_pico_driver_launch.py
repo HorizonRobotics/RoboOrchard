@@ -15,10 +15,15 @@
 # permissions and limitations under the License.
 
 from __future__ import annotations
-import importlib.util
-import sys
-import types
 from pathlib import Path
+from typing import List
+
+from launch_stubs import (
+    DeclareLaunchArgument,
+    Node,
+    OpaqueFunction,
+    load_launch_module,
+)
 
 LAUNCH_PATH = (
     Path(__file__).resolve().parents[1]
@@ -27,83 +32,49 @@ LAUNCH_PATH = (
 )
 
 
-class _Entity:
-    def __init__(self, *args, **kwargs):
-        self.args = args
-        self.kwargs = kwargs
-        self.name = args[0] if args else kwargs.get("name")
-        self.default_value = kwargs.get("default_value")
-
-
-class _LaunchDescription:
-    def __init__(self, entities):
-        self.entities = list(entities)
-
-
-class _LaunchConfiguration:
-    def __init__(self, name):
-        self.name = name
-
-
-class _ParameterValue:
-    def __init__(self, value, value_type=None):
-        self.value = value
-        self.value_type = value_type
-
-
-def _load_module():
-    modules = {
-        "launch": types.ModuleType("launch"),
-        "launch.actions": types.ModuleType("launch.actions"),
-        "launch.substitutions": types.ModuleType("launch.substitutions"),
-        "launch_ros": types.ModuleType("launch_ros"),
-        "launch_ros.actions": types.ModuleType("launch_ros.actions"),
-        "launch_ros.parameter_descriptions": types.ModuleType(
-            "launch_ros.parameter_descriptions"
-        ),
-        "launch_ros.substitutions": types.ModuleType(
-            "launch_ros.substitutions"
-        ),
+def _driver_node(**overrides):
+    description = load_launch_module(
+        LAUNCH_PATH, "marvin_pico_driver_launch"
+    ).generate_launch_description()
+    context = {
+        entity.name: entity.default_value
+        for entity in description.entities
+        if isinstance(entity, DeclareLaunchArgument)
     }
-    modules["launch"].LaunchDescription = _LaunchDescription
-    modules["launch.actions"].DeclareLaunchArgument = _Entity
-    modules["launch.substitutions"].LaunchConfiguration = _LaunchConfiguration
-    modules["launch.substitutions"].PathJoinSubstitution = _Entity
-    modules["launch_ros.actions"].Node = _Entity
-    modules[
-        "launch_ros.parameter_descriptions"
-    ].ParameterValue = _ParameterValue
-    modules["launch_ros.substitutions"].FindPackageShare = _Entity
-
-    saved = {name: sys.modules.get(name) for name in modules}
-    sys.modules.update(modules)
-    try:
-        spec = importlib.util.spec_from_file_location(
-            "marvin_pico_driver_launch", LAUNCH_PATH
-        )
-        module = importlib.util.module_from_spec(spec)
-        assert spec.loader is not None
-        spec.loader.exec_module(module)
-        return module
-    finally:
-        for name, previous in saved.items():
-            if previous is None:
-                sys.modules.pop(name, None)
-            else:
-                sys.modules[name] = previous
+    context.update(overrides)
+    expanded = []
+    for entity in description.entities:
+        if isinstance(entity, OpaqueFunction):
+            expanded.extend(entity.function(context, *entity.args))
+        else:
+            expanded.append(entity)
+    return next(
+        entity
+        for entity in expanded
+        if isinstance(entity, Node)
+        and entity.kwargs.get("executable") == "marvin_driver_node"
+    )
 
 
 def test_marvin_launch_starts_driver_node_directly():
-    description = _load_module().generate_launch_description()
+    default_driver = _driver_node()
+    assert default_driver.kwargs["package"] == "robo_orchard_marvin_ros2"
+    assert default_driver.kwargs["name"] == "marvin_driver_node"
+    assert default_driver.kwargs["parameters"][0].name == "driver_config_file"
+    default_overrides = default_driver.kwargs["parameters"][1]
+    assert default_overrides["auto_enable_side"].name == "auto_enable_side"
+    assert default_overrides["auto_enable_mode"].name == "auto_enable_mode"
+    assert "left_reset_joint_position" not in default_overrides
+    assert "right_reset_joint_position" not in default_overrides
 
-    driver = next(
-        entity
-        for entity in description.entities
-        if entity.kwargs.get("executable") == "marvin_driver_node"
+    driver = _driver_node(
+        left_reset_joint_position="[0.1, 0.2, 0.3, -1.5, 0.5, -0.1, 0.0]",
+        right_reset_joint_position="[-0.1, 0.2, -0.3, -1.5, -0.5, -0.1, 0.0]",
     )
-    assert driver.kwargs["package"] == "robo_orchard_marvin_ros2"
-    assert driver.kwargs["name"] == "marvin_driver_node"
-    assert driver.kwargs["parameters"][0].name == "driver_config_file"
     overrides = driver.kwargs["parameters"][1]
-    assert overrides["auto_enable_side"].name == "auto_enable_side"
-    assert overrides["auto_enable_mode"].name == "auto_enable_mode"
+    left_reset = overrides["left_reset_joint_position"]
+    right_reset = overrides["right_reset_joint_position"]
+    assert left_reset.value.name == "left_reset_joint_position"
+    assert left_reset.value_type == List[float]
+    assert right_reset.value.name == "right_reset_joint_position"
+    assert right_reset.value_type == List[float]

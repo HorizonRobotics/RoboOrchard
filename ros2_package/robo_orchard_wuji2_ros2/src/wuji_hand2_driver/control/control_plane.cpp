@@ -25,9 +25,9 @@
 namespace wuji_hand2_driver::control {
 
 ControlPlane::ControlPlane(const OperationContext& context, TactileCalibrationTiming timing,
-                           DriverConfig config)
+                           DriverConfig config, bool register_parameter_callback)
     : context_(context),
-      joint_command_(context, std::move(config)),
+      joint_command_(context, std::move(config), register_parameter_callback),
       hand_actions_(context),
       hand_configuration_(context),
       tactile_calibration_(context, std::move(timing)) {}
@@ -38,6 +38,11 @@ ControlPlane::~ControlPlane() noexcept {
 
 std::function<void(const WujiJointStateFrame&)> ControlPlane::feedback_observer() const {
   return joint_command_.feedback_observer();
+}
+
+rcl_interfaces::msg::SetParametersResult ControlPlane::on_set_parameters(
+    const std::vector<rclcpp::Parameter>& parameters) {
+  return joint_command_.on_set_parameters(parameters);
 }
 
 sdk::Status ControlPlane::start(const rclcpp::CallbackGroup::SharedPtr& command_group,

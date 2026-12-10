@@ -12,9 +12,13 @@ channels:
     autonomous_topic: /inference/joint_robotiq
     override_topic: /robotiq_teleop/joint_robotiq
     output_topic: /robotiq/joint_commands
-# Activation/recovery can sweep the fingers: request them explicitly.
+# Keep enable_services empty by default: Robotiq activation may sweep the
+# fingers, and Control Manager TAKEOVER does not invoke enable_services.
+# Call /robotiq/enable_ctrl once (or launch with auto_enable:=true) before
+# teleoperation or /robot/control/reset; /robotiq/disable_ctrl disables motion.
 enable_services: []
 reset_services:
   - /robot/franka/reset_ctrl
+  - /robotiq/reset_ctrl
 inference_disable_services: []
 replay_time_s: 0.0

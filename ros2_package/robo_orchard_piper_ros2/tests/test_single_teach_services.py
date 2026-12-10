@@ -22,13 +22,53 @@ import pytest
 
 
 def _install_stub_modules():
+    fake_rcl_interfaces = types.ModuleType("rcl_interfaces")
+    fake_rcl_interfaces.msg = types.ModuleType("rcl_interfaces.msg")
+
+    class FakeSetParametersResult:
+        def __init__(self, *, successful: bool = False, reason: str = ""):
+            self.successful = successful
+            self.reason = reason
+
+    fake_rcl_interfaces.msg.SetParametersResult = FakeSetParametersResult
+    sys.modules["rcl_interfaces"] = fake_rcl_interfaces
+    sys.modules["rcl_interfaces.msg"] = fake_rcl_interfaces.msg
+
     fake_rclpy = types.ModuleType("rclpy")
     fake_rclpy.node = types.ModuleType("rclpy.node")
+    fake_rclpy.parameter = types.ModuleType("rclpy.parameter")
+
+    class FakeParameterType:
+        DOUBLE = "DOUBLE"
+        DOUBLE_ARRAY = "DOUBLE_ARRAY"
+        STRING = "STRING"
+
+    class FakeParameter:
+        Type = FakeParameterType
+
+        def __init__(self, name: str, type_: str | None = None, value=None):
+            self.name = name
+            if type_ is None:
+                if isinstance(value, (list, tuple)):
+                    type_ = FakeParameterType.DOUBLE_ARRAY
+                elif isinstance(value, str):
+                    type_ = FakeParameterType.STRING
+                elif isinstance(value, (int, float)) and not isinstance(
+                    value, bool
+                ):
+                    type_ = FakeParameterType.DOUBLE
+            self.type_ = type_
+            self.value = value
+
+    fake_rclpy.parameter.Parameter = FakeParameter
 
     class FakeNode:
         def __init__(self, *args, **kwargs):
             self._parameters = {}
             self._created_services = []
+            self._param_callbacks = []
+            self._subscriptions = []
+            self._destroyed_subscriptions = []
 
         def declare_parameter(self, name, value):
             self._parameters[name] = value
@@ -47,6 +87,33 @@ def _install_stub_modules():
                 value=value, get_parameter_value=lambda: parameter_value
             )
 
+        def add_on_set_parameters_callback(self, callback):
+            self._param_callbacks.append(callback)
+            return callback
+
+        def set_parameters(self, parameters):
+            results = []
+            for param in parameters:
+                res = FakeSetParametersResult(successful=True)
+                for callback in self._param_callbacks:
+                    res = callback([param])
+                    if not res.successful:
+                        break
+                if res.successful:
+                    self._parameters[param.name] = param.value
+                results.append(res)
+            return results
+
+        def set_parameters_atomically(self, parameters):
+            res = FakeSetParametersResult(successful=True)
+            for callback in self._param_callbacks:
+                res = callback(list(parameters))
+                if not res.successful:
+                    return res
+            for param in parameters:
+                self._parameters[param.name] = param.value
+            return res
+
         def get_logger(self):
             return types.SimpleNamespace(
                 info=lambda *args, **kwargs: None,
@@ -63,7 +130,13 @@ def _install_stub_modules():
             return types.SimpleNamespace(name=name, callback=callback)
 
         def create_subscription(self, *args, **kwargs):
-            return types.SimpleNamespace()
+            sub = types.SimpleNamespace(args=args, kwargs=kwargs)
+            self._subscriptions.append(sub)
+            return sub
+
+        def destroy_subscription(self, subscription):
+            self._destroyed_subscriptions.append(subscription)
+            return True
 
         def create_timer(self, *args, **kwargs):
             return types.SimpleNamespace()
@@ -71,6 +144,7 @@ def _install_stub_modules():
     fake_rclpy.node.Node = FakeNode
     sys.modules["rclpy"] = fake_rclpy
     sys.modules["rclpy.node"] = fake_rclpy.node
+    sys.modules["rclpy.parameter"] = fake_rclpy.parameter
 
     geometry_msgs = types.ModuleType("geometry_msgs")
     geometry_msgs.msg = types.ModuleType("geometry_msgs.msg")
@@ -140,6 +214,8 @@ def _install_stub_modules():
 _install_stub_modules()
 
 sys.path.insert(0, "ros2_package/robo_orchard_piper_ros2")
+
+from rclpy.parameter import Parameter  # noqa: E402
 
 import robo_orchard_piper_ros2.single as single_module  # noqa: E402
 from robo_orchard_piper_ros2.single import PiperSingleControlNode  # noqa: E402
@@ -469,7 +545,7 @@ def test_node_does_not_register_disable_ctrl_service():
 
 
 def _override_parameters(
-    monkeypatch: pytest.MonkeyPatch, overrides: dict[str, str | bool]
+    monkeypatch: pytest.MonkeyPatch, overrides: dict[str, object]
 ) -> None:
     base_node = PiperSingleControlNode.__mro__[1]
     original_declare_parameter = base_node.declare_parameter
@@ -478,6 +554,129 @@ def _override_parameters(
         original_declare_parameter(self, name, overrides.get(name, value))
 
     monkeypatch.setattr(base_node, "declare_parameter", declare_parameter)
+
+
+@pytest.mark.parametrize(
+    "bad_reset",
+    [
+        [],
+        [0.0] * 6,
+        [0.0] * 8,
+        [float("nan")] + [0.0] * 6,
+        [float("inf")] + [0.0] * 6,
+        [True] + [0.0] * 6,
+        ["0.0"] * 7,
+        [-2.7, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        [0.0, -0.01, 0.0, 0.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.01, 0.0, 0.0, 0.0, 0.0],
+        [90.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -0.01],
+        [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.15],
+    ],
+)
+def test_invalid_startup_reset_joint_position_fails_before_create_piper(
+    monkeypatch: pytest.MonkeyPatch, bad_reset: object
+) -> None:
+    _override_parameters(monkeypatch, {"reset_joint_position": bad_reset})
+    create_piper = Mock()
+    monkeypatch.setattr(single_module, "create_piper", create_piper)
+
+    with pytest.raises(ValueError, match="reset_joint_position"):
+        PiperSingleControlNode()
+
+    create_piper.assert_not_called()
+
+
+def test_dynamic_reset_joint_position_update_and_subscription_flush(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    node = PiperSingleControlNode()
+    node._enable_flag = True
+    assert node.reset_joint_position == [0.0] * 7
+    initial_sub = node._joint_cmd_sub
+
+    updated_target = [0.1, 0.2, -0.3, -0.4, 0.5, -0.6, 0.04]
+    res = node.set_parameters(
+        [Parameter("reset_joint_position", value=updated_target)]
+    )
+    assert res[0].successful is True
+    assert node.reset_joint_position == updated_target
+
+    # Reject non-reset parameters and invalid reset values, preserving target.
+    invalid_params = [
+        Parameter("can_port", value="can1"),
+        Parameter("reset_joint_position", Parameter.Type.DOUBLE_ARRAY, []),
+        Parameter("reset_joint_position", value=[0.0] * 6),
+        Parameter("reset_joint_position", value=[0.0] * 8),
+        Parameter(
+            "reset_joint_position",
+            value=[float("nan"), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        ),
+        Parameter(
+            "reset_joint_position",
+            value=[0.0, -0.01, 0.0, 0.0, 0.0, 0.0, 0.0],
+        ),
+        Parameter(
+            "reset_joint_position",
+            value=[0.0, 0.0, 0.01, 0.0, 0.0, 0.0, 0.0],
+        ),
+        Parameter(
+            "reset_joint_position",
+            value=[90.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        ),
+        Parameter(
+            "reset_joint_position",
+            value=[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -0.01],
+        ),
+        Parameter(
+            "reset_joint_position",
+            value=[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.15],
+        ),
+        Parameter("reset_joint_position", Parameter.Type.DOUBLE, 0.5),
+    ]
+    for bad_param in invalid_params:
+        bad_res = node.set_parameters([bad_param])
+        assert bad_res[0].successful is False
+        assert node.reset_joint_position == updated_target
+
+    mixed = node.set_parameters_atomically(
+        [
+            Parameter(
+                "reset_joint_position",
+                value=[0.1, 0.2, -0.2, 0.0, 0.0, 0.0, 0.02],
+            ),
+            Parameter("can_port", value="can1"),
+        ]
+    )
+    assert mixed.successful is False
+    assert node.reset_joint_position == updated_target
+
+    commands = []
+
+    def feedback(piper, configured_names):
+        return types.SimpleNamespace(
+            name=list(configured_names),
+            position=[0.0] * 7,
+            velocity=[],
+            effort=[],
+        )
+
+    def fake_joint_control(piper, **kwargs):
+        commands.append(kwargs)
+
+    monkeypatch.setattr(single_module, "get_arm_state", feedback)
+    monkeypatch.setattr(single_module, "joint_control", fake_joint_control)
+    monkeypatch.setattr(single_module.time, "sleep", lambda seconds: None)
+
+    response = types.SimpleNamespace(success=False, message="")
+    node._reset_ctrl_service_callback(None, response)
+
+    assert response.success is True
+    assert len(commands) == 600
+    assert commands[-1]["joint_data"].position == pytest.approx(updated_target)
+    assert node._destroyed_subscriptions == [initial_sub]
+    assert node._joint_cmd_sub is not initial_sub
+    assert len(node._subscriptions) == 2
 
 
 def test_ee_tf_is_enabled_by_default() -> None:

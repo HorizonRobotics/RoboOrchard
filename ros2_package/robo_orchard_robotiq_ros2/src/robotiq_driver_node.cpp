@@ -21,6 +21,7 @@
 #include <rclcpp/rclcpp.hpp>
 #include <std_srvs/srv/trigger.hpp>
 
+#include <algorithm>
 #include <condition_variable>
 #include <future>
 #include <memory>
@@ -28,6 +29,7 @@
 #include <stdexcept>
 #include <string_view>
 #include <thread>
+#include <utility>
 
 namespace robo_orchard_robotiq_ros2
 {
@@ -78,14 +80,21 @@ public:
     const auto rate = declare_parameter<double>("state_rate_hz", 30.0);
     const auto stale = declare_parameter<int>("status_timeout_ms", 1000);
     const auto activation_timeout = declare_parameter<int>("activation_timeout_ms", 15000);
+    const auto reset_positions =
+        declare_parameter<std::vector<double>>("reset_joint_position", {0.085});
+    const auto reset_timeout = declare_parameter<int>("reset_timeout_ms", 5000);
+    const auto reset_tolerance = declare_parameter<double>("reset_goal_tolerance_m", 0.003);
     const bool fake = declare_parameter<bool>("use_fake", false);
     const bool auto_enable = declare_parameter<bool>("auto_enable", false);
+    const auto reset_reg = reset_position_register(reset_positions);
     if (baud <= 0 || slave < 1 || slave > 247 || serial_timeout <= 0 || joint_name_.empty() ||
         !std::isfinite(speed) || speed < 0.02 || speed > 0.15 || !std::isfinite(force) ||
         force < 0.0 || force > 1.0 || !std::isfinite(rate) || rate <= 0.0 || rate > 1000.0 ||
         !std::isfinite(config.connectionFrequency) || config.connectionFrequency < 0.1 ||
         config.connectionFrequency > 1000.0 || stale <= 0 || activation_timeout <= 0 ||
-        activation_timeout > 60000)
+        activation_timeout > 60000 || !reset_reg || reset_timeout <= 0 ||
+        reset_timeout > 60000 || !std::isfinite(reset_tolerance) || reset_tolerance <= 0.0 ||
+        reset_tolerance > 0.085)
     {
       throw std::invalid_argument("Invalid Robotiq startup parameters");
     }
@@ -94,16 +103,15 @@ public:
     config.serial.timeout = std::chrono::milliseconds(serial_timeout);
     status_timeout_ = std::chrono::milliseconds(stale);
     activation_timeout_ = std::chrono::milliseconds(activation_timeout);
+    reset_timeout_ = std::chrono::milliseconds(reset_timeout);
+    reset_goal_tolerance_m_ = reset_tolerance;
+    reset_target_m_ = reset_positions[0];
+    reset_target_reg_ = *reset_reg;
     speed_ = Robotiq::units::speedToRegister(speed, Robotiq::profiles::k2F85).value();
     force_ = Robotiq::units::effortToRegister(force).value();
     parameter_guard_ = add_on_set_parameters_callback(
-        [](const std::vector<rclcpp::Parameter> &)
-        {
-          rcl_interfaces::msg::SetParametersResult result;
-          result.successful = false;
-          result.reason = "Driver parameters are startup-only";
-          return result;
-        });
+        [this](const std::vector<rclcpp::Parameter> &parameters)
+        { return on_set_parameters(parameters); });
     auto logger = std::make_shared<RosLogger>(get_logger());
     gripper_ = fake ? Robotiq::makeFakeGripper(config, logger)
                     : std::make_unique<Robotiq::Gripper>(config, logger);
@@ -135,9 +143,10 @@ public:
           wake_.notify_one();
         });
     service_group_ = create_callback_group(rclcpp::CallbackGroupType::Reentrant);
-    activate_service_ = service("activate", Operation::Activate);
+    enable_service_ = service("enable_ctrl", Operation::Activate);
     recover_service_ = service("recover", Operation::Recover);
-    stop_service_ = service("stop", Operation::Stop);
+    disable_service_ = service("disable_ctrl", Operation::Stop);
+    reset_service_ = service("reset_ctrl", Operation::Reset);
     timer_ = create_wall_timer(std::chrono::duration_cast<std::chrono::nanoseconds>(
                                    std::chrono::duration<double>(1.0 / rate)),
                                [this]() { publish_status(); });
@@ -149,7 +158,7 @@ public:
     }
     else
     {
-      RCLCPP_INFO(get_logger(), "Connected%s; motion disabled until activate is requested",
+      RCLCPP_INFO(get_logger(), "Connected%s; motion disabled until enable_ctrl is requested",
                   fake ? " to fake device" : "");
     }
     worker_ = std::thread([this]() { run(); });
@@ -175,9 +184,53 @@ private:
   {
     Activate,
     Recover,
-    Stop
+    Stop,
+    Reset
   };
   using Trigger = std_srvs::srv::Trigger;
+  using OpResult = std::pair<bool, std::string>;
+
+  rcl_interfaces::msg::SetParametersResult
+  on_set_parameters(const std::vector<rclcpp::Parameter> &parameters)
+  {
+    rcl_interfaces::msg::SetParametersResult result;
+    result.successful = false;
+    std::optional<std::pair<double, uint8_t>> staged;
+    for (const auto &parameter : parameters)
+    {
+      if (parameter.get_name() != "reset_joint_position")
+      {
+        result.reason = "Only reset_joint_position can be updated at runtime";
+        return result;
+      }
+      if (parameter.get_type() != rclcpp::ParameterType::PARAMETER_DOUBLE_ARRAY)
+      {
+        result.reason = "reset_joint_position must be a double array";
+        return result;
+      }
+      const auto values = parameter.as_double_array();
+      const auto reg = reset_position_register(values);
+      if (!reg)
+      {
+        result.reason = "reset_joint_position must contain one finite opening in [0.0, 0.085]";
+        return result;
+      }
+      staged = std::make_pair(values[0], *reg);
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (busy_ || quitting_)
+    {
+      result.reason = "Cannot update reset_joint_position while an operation is running";
+      return result;
+    }
+    if (staged)
+    {
+      reset_target_m_ = staged->first;
+      reset_target_reg_ = staged->second;
+    }
+    result.successful = true;
+    return result;
+  }
 
   bool fresh() const
   {
@@ -191,7 +244,7 @@ private:
         name,
         [this, operation](const Trigger::Request::SharedPtr, Trigger::Response::SharedPtr response)
         {
-          std::future<bool> completion;
+          std::future<OpResult> completion;
           {
             std::lock_guard<std::mutex> lock(mutex_);
             if (busy_ || quitting_ || (operation != Operation::Stop && !fresh()))
@@ -200,19 +253,121 @@ private:
               response->message = "Busy, shutting down or offline";
               return;
             }
-            enabled_ = false;
+            if (operation == Operation::Reset)
+            {
+              if (!enabled_)
+              {
+                response->success = false;
+                response->message = "Motion disabled; call enable_ctrl before reset_ctrl";
+                return;
+              }
+              if (!status_ready_for_motion(gripper_->getStatus()))
+              {
+                response->success = false;
+                response->message = "Gripper not active or faulted; inspect status";
+                return;
+              }
+            }
+            else
+            {
+              enabled_ = false;
+            }
             busy_ = true;
             pending_position_.reset();
             operation_ = operation;
             completion = result_.get_future();
           }
           wake_.notify_one();
-          response->success = completion.get();
-          response->message = response->success
-                                  ? "Operation completed"
-                                  : "Operation failed; motion remains disabled; inspect status";
+          auto [success, message] = completion.get();
+          response->success = success;
+          response->message = std::move(message);
         },
         rmw_qos_profile_services_default, service_group_);
+  }
+
+  OpResult execute_reset()
+  {
+    double target_m = 0.0;
+    uint8_t target_reg = 0;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      target_m = reset_target_m_;
+      target_reg = reset_target_reg_;
+    }
+    const auto deadline = std::chrono::steady_clock::now() + reset_timeout_;
+    const auto remaining = [&deadline]()
+    {
+      const auto now = std::chrono::steady_clock::now();
+      return deadline > now ? std::chrono::ceil<std::chrono::milliseconds>(deadline - now)
+                            : std::chrono::milliseconds(0);
+    };
+
+    auto command = stop_command(gripper_->getCommand());
+    command.action.set(Robotiq::ActionRequestBit::GoTo);
+    command.positionRequest = target_reg;
+    command.speed = speed_;
+    command.force = force_;
+
+    auto exchange = Robotiq::setCommandAndWaitForExchange(
+        *gripper_, command, std::min(status_timeout_, remaining()));
+    if (!exchange)
+    {
+      Robotiq::setCommandAndWaitForExchange(*gripper_, stop_command(gripper_->getCommand()),
+                                            status_timeout_);
+      return {false, "Reset command exchange timed out; motion disabled; inspect status"};
+    }
+
+    while (true)
+    {
+      bool quitting = false;
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        quitting = quitting_;
+      }
+      if (quitting)
+      {
+        Robotiq::setCommandAndWaitForExchange(*gripper_, stop_command(gripper_->getCommand()),
+                                              status_timeout_);
+        return {false, "Shutting down; motion disabled"};
+      }
+      if (!exchange_fresh(*exchange, gripper_->connectionState(), std::chrono::steady_clock::now(),
+                          status_timeout_))
+      {
+        Robotiq::setCommandAndWaitForExchange(*gripper_, stop_command(gripper_->getCommand()),
+                                              status_timeout_);
+        return {false, "Reset aborted: gripper offline; motion disabled; inspect status"};
+      }
+      if (!status_ready_for_motion(exchange->status))
+      {
+        Robotiq::setCommandAndWaitForExchange(*gripper_, stop_command(gripper_->getCommand()),
+                                              status_timeout_);
+        return {false, "Reset aborted: gripper fault or deactivated; motion disabled"};
+      }
+      if (reset_settled(exchange->status, target_reg, target_m, reset_goal_tolerance_m_))
+      {
+        return {true, "Reset completed"};
+      }
+      const auto wait_time = std::min(status_timeout_, remaining());
+      if (wait_time <= std::chrono::milliseconds(0))
+      {
+        Robotiq::setCommandAndWaitForExchange(*gripper_, stop_command(gripper_->getCommand()),
+                                              status_timeout_);
+        return {false, "Reset timed out; motion disabled; inspect status"};
+      }
+      exchange =
+          gripper_->waitForExchangeCount(exchange->metadata.exchangeCount + 1, wait_time);
+      if (!exchange)
+      {
+        Robotiq::setCommandAndWaitForExchange(*gripper_, stop_command(gripper_->getCommand()),
+                                              status_timeout_);
+        return {
+            false,
+            remaining() <= std::chrono::milliseconds(0)
+                ? "Reset timed out; motion disabled; inspect status"
+                : "Reset aborted: gripper offline; motion disabled; inspect status",
+        };
+      }
+    }
   }
 
   // Only this worker calls SDK command-mutating APIs, including their waits.
@@ -259,40 +414,56 @@ private:
       }
       if (operation)
       {
-        bool success = false;
+        OpResult outcome{false, "Operation failed; motion remains disabled; inspect status"};
         try
         {
           if (*operation == Operation::Stop)
           {
-            success = Robotiq::setCommandAndWaitForExchange(
-                          *gripper_, stop_command(gripper_->getCommand()), status_timeout_)
-                          .has_value();
+            const bool stopped = Robotiq::setCommandAndWaitForExchange(
+                                     *gripper_, stop_command(gripper_->getCommand()),
+                                     status_timeout_)
+                                     .has_value();
+            if (stopped)
+            {
+              outcome = {true, "Operation completed"};
+            }
+          }
+          else if (*operation == Operation::Reset)
+          {
+            outcome = execute_reset();
           }
           else
           {
-            success = activate_stopped(*gripper_, *operation == Operation::Recover, status_timeout_,
-                                       activation_timeout_) &&
-                      fresh();
+            const bool activated =
+                activate_stopped(*gripper_, *operation == Operation::Recover, status_timeout_,
+                                 activation_timeout_) &&
+                fresh();
+            if (activated)
+            {
+              outcome = {true, "Operation completed"};
+            }
           }
         }
         catch (const std::exception &error)
         {
-          gripper_->setCommand(stop_command(gripper_->getCommand()));
+          Robotiq::setCommandAndWaitForExchange(*gripper_, stop_command(gripper_->getCommand()),
+                                                status_timeout_);
           RCLCPP_ERROR(get_logger(), "Operation failed: %s", error.what());
         }
         std::lock_guard<std::mutex> lock(mutex_);
-        enabled_ = success && *operation != Operation::Stop && !quitting_;
-        if (!success)
+        enabled_ = outcome.first && *operation != Operation::Stop && !quitting_;
+        if (!outcome.first)
         {
-          RCLCPP_ERROR(get_logger(), "Operation failed; motion remains disabled; inspect status");
+          RCLCPP_ERROR(get_logger(), "%s", outcome.second.c_str());
         }
         else
         {
-          RCLCPP_INFO(get_logger(), "Operation completed; motion %s", enabled_ ? "enabled" : "disabled");
+          RCLCPP_INFO(get_logger(), "%s; motion %s", outcome.second.c_str(),
+                      enabled_ ? "enabled" : "disabled");
         }
         busy_ = false;
-        result_.set_value(success);
-        result_ = std::promise<bool>();
+        result_.set_value(std::move(outcome));
+        result_ = std::promise<OpResult>();
       }
       else if (position)
       {
@@ -300,10 +471,7 @@ private:
         // the worker took a pending position.
         std::lock_guard<std::mutex> lock(mutex_);
         const auto status = gripper_->getStatus();
-        if (enabled_ && !busy_ && fresh() &&
-            status.gripperStatus.activationState() == Robotiq::ActivationState::Complete &&
-            status.faultStatus.gripperFault() == Robotiq::GripperFault::None &&
-            status.faultStatus.controllerFault() == Robotiq::ControllerFault::None)
+        if (enabled_ && !busy_ && fresh() && status_ready_for_motion(status))
         {
           auto command = stop_command(gripper_->getCommand());
           command.action.set(Robotiq::ActionRequestBit::GoTo);
@@ -399,8 +567,12 @@ private:
   std::string joint_name_;
   uint8_t speed_{};
   uint8_t force_{};
+  double reset_target_m_{0.085};
+  uint8_t reset_target_reg_{};
+  double reset_goal_tolerance_m_{0.003};
   std::chrono::milliseconds status_timeout_{1000};
   std::chrono::milliseconds activation_timeout_{15000};
+  std::chrono::milliseconds reset_timeout_{5000};
   uint64_t published_exchange_{0};
   std::mutex mutex_;
   std::condition_variable wake_;
@@ -409,15 +581,16 @@ private:
   bool busy_{false};
   std::optional<uint8_t> pending_position_;
   std::optional<Operation> operation_;
-  std::promise<bool> result_;
+  std::promise<OpResult> result_;
   std::thread worker_;
   rclcpp::CallbackGroup::SharedPtr service_group_;
   rclcpp::Publisher<sensor_msgs::msg::JointState>::SharedPtr state_pub_;
   rclcpp::Publisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr diagnostic_pub_;
   rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr command_sub_;
-  rclcpp::Service<Trigger>::SharedPtr activate_service_;
+  rclcpp::Service<Trigger>::SharedPtr enable_service_;
   rclcpp::Service<Trigger>::SharedPtr recover_service_;
-  rclcpp::Service<Trigger>::SharedPtr stop_service_;
+  rclcpp::Service<Trigger>::SharedPtr disable_service_;
+  rclcpp::Service<Trigger>::SharedPtr reset_service_;
   rclcpp::TimerBase::SharedPtr timer_;
   rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr parameter_guard_;
 };

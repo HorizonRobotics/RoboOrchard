@@ -69,6 +69,9 @@ def _launch_nodes(context: LaunchContext) -> list:
                 "use_rviz": use_rviz,
                 "load_gripper": load_gripper,
                 "joint_stiffness": LaunchConfiguration("joint_stiffness"),
+                "reset_joint_position": LaunchConfiguration(
+                    "reset_joint_position"
+                ),
                 "robot_config_file": LaunchConfiguration("robot_config_file"),
             }.items(),
         ),
@@ -136,6 +139,9 @@ def _launch_nodes(context: LaunchContext) -> list:
             "namespace": "robotiq",
             "use_fake": LaunchConfiguration("robotiq_use_fake"),
             "auto_enable": LaunchConfiguration("auto_enable"),
+            "reset_joint_position": LaunchConfiguration(
+                "robotiq_reset_joint_position"
+            ),
         }
         driver_config = context.perform_substitution(
             LaunchConfiguration("robotiq_config_file")
@@ -223,6 +229,14 @@ def generate_launch_description() -> LaunchDescription:
                 ),
             ),
             DeclareLaunchArgument(
+                "reset_joint_position",
+                default_value="",
+                description=(
+                    "Optional seven-element reset joint target in radians for "
+                    "Franka reset_ctrl; empty preserves the node/YAML default."
+                ),
+            ),
+            DeclareLaunchArgument(
                 "robot_config_file",
                 default_value="",
                 description="Optional YAML file of official Franka settings.",
@@ -242,6 +256,15 @@ def generate_launch_description() -> LaunchDescription:
                 default_value="false",
                 description=(
                     "Activate Robotiq once at startup; may open/close."
+                ),
+            ),
+            DeclareLaunchArgument(
+                "robotiq_reset_joint_position",
+                default_value="",
+                description=(
+                    "Optional single-element opening target in metres for "
+                    "Robotiq reset_ctrl; empty preserves the node/YAML "
+                    "default."
                 ),
             ),
             DeclareLaunchArgument(

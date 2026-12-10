@@ -55,8 +55,9 @@ ros2 launch robo_orchard_wuji2_ros2 wuji_hand2_dual.launch.py \
 The dual launch uses `/hand_left` and `/hand_right`. Each side requires
 an explicit serial number or endpoint (`left_serial_number` / `left_endpoint`
 and `right_serial_number` / `right_endpoint`). Single-hand launches support
-automatic discovery without a selector. Other launch arguments apply to
-both hands.
+automatic discovery without a selector. Optional `left_reset_joint_position`
+and `right_reset_joint_position` override `reset_joint_position` per hand;
+other launch arguments apply to both hands.
 
 Use `--show-args` to inspect launch arguments and defaults:
 
@@ -77,7 +78,8 @@ ros2 launch robo_orchard_wuji2_ros2 wuji_hand2.launch.py --show-args
 
 Supplied serial and side selectors are validated, including direct endpoint
 connections. Missing or ambiguous matches fail rather than select arbitrarily.
-Parameters are startup-only. For file-based configuration, copy
+Except for `reset_joint_position`, parameters are startup-only. For file-based
+configuration, copy
 [config/wuji_hand2.yaml](config/wuji_hand2.yaml) and run:
 
 ```bash
@@ -154,7 +156,7 @@ Reset does not enable joints, clear faults, change gains or redefine origins.
 
 | Parameter | Default | Usage |
 | --- | --- | --- |
-| `reset_joint_position` | 20 zeros | 20 finite positions in radians, in the order above |
+| `reset_joint_position` | 20 zeros | 20 finite positions in radians, in the order above; dynamically updatable via `ros2 param set` when idle (rejected while a reset is in progress) |
 | `reset_duration_s` | `2.0` | Positive motion duration, seconds |
 | `reset_timeout_s` | `5.0` | Total timeout, seconds; must exceed motion duration |
 | `reset_feedback_timeout_s` | `0.2` | Maximum age of complete feedback, seconds |

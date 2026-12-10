@@ -20,6 +20,7 @@ import pytest
 from launch_stubs import (
     DeclareLaunchArgument,
     Node,
+    OpaqueFunction,
     ParameterValue,
     load_launch_module,
 )
@@ -47,11 +48,17 @@ def test_piper_ee_frames_and_tf_switches_reach_each_driver(
         for entity in description.entities
         if isinstance(entity, DeclareLaunchArgument)
     }
+    entities = []
+    for entity in description.entities:
+        if isinstance(entity, OpaqueFunction):
+            entities.extend(entity.function(arguments, *entity.args))
+        else:
+            entities.append(entity)
     drivers = {
         entity.kwargs["namespace"].rsplit("/", 1)[1]: entity.kwargs[
             "parameters"
         ][0]
-        for entity in description.entities
+        for entity in entities
         if isinstance(entity, Node)
         and entity.kwargs["package"] == "robo_orchard_piper_ros2"
         and entity.kwargs["executable"] == "single_ctrl"

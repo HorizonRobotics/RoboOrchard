@@ -19,9 +19,10 @@
 import importlib.util
 from pathlib import Path
 
+import pytest
 import yaml
-from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument
+from launch import LaunchContext, LaunchDescription
+from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch_ros.actions import Node
 
 PKG_DIR = Path(__file__).resolve().parents[1]
@@ -43,10 +44,6 @@ def test_default_driver_config_contract():
     assert params["gripper_kd"] == 0.05
     assert params["gripper_lower_rad"] == [-0.3, -0.3]
     assert params["gripper_upper_rad"] == [5.4, 5.4]
-    assert "left_reset_joint_position" not in params
-    assert "right_reset_joint_position" not in params
-    assert params["waist_reset_joint_position"] == [0.0, 0.0]
-    assert params["head_reset_joint_position"] == [0.0, 0.0]
     assert params["reset_goal_tolerance_rad"] == 0.08
     assert params["reset_gripper_goal_tolerance_rad"] == 0.15
     assert params["reset_timeout_s"] == 20.0
@@ -74,7 +71,7 @@ def test_driver_launch_declares_expected_arguments_and_node(monkeypatch):
     assert isinstance(desc, LaunchDescription)
 
     declared = {
-        entity.name
+        entity.name: entity.default_value[0].text
         for entity in desc.entities
         if isinstance(entity, DeclareLaunchArgument)
     }
@@ -89,7 +86,90 @@ def test_driver_launch_declares_expected_arguments_and_node(monkeypatch):
         "auto_enable_side",
         "auto_enable_waist",
         "auto_enable_head",
+        "left_reset_joint_position",
+        "right_reset_joint_position",
+        "waist_reset_joint_position",
+        "head_reset_joint_position",
     }.issubset(declared)
+    assert declared["left_reset_joint_position"] == ""
+    assert declared["right_reset_joint_position"] == ""
+    assert declared["waist_reset_joint_position"] == ""
+    assert declared["head_reset_joint_position"] == ""
 
-    nodes = [entity for entity in desc.entities if isinstance(entity, Node)]
-    assert len(nodes) == 1
+    opaque = next(
+        entity
+        for entity in desc.entities
+        if isinstance(entity, OpaqueFunction)
+    )
+
+    # Default arguments: all reset targets omitted so node/YAML defaults apply.
+    ctx_default = LaunchContext()
+    ctx_default.launch_configurations.update(declared)
+    default_nodes = opaque.execute(ctx_default)
+    assert len(default_nodes) == 1
+    assert isinstance(default_nodes[0], Node)
+    default_nodes[0]._perform_substitutions(ctx_default)
+    default_loaded = yaml.safe_load(
+        Path(
+            default_nodes[0]._Node__expanded_parameter_arguments[1][0]
+        ).read_text(encoding="utf-8")
+    )
+    default_overrides = next(iter(default_loaded.values()))["ros__parameters"]
+    assert "left_reset_joint_position" not in default_overrides
+    assert "right_reset_joint_position" not in default_overrides
+    assert "waist_reset_joint_position" not in default_overrides
+    assert "head_reset_joint_position" not in default_overrides
+
+    # Non-empty arm reset arguments pass validated float lists.
+    ctx_custom = LaunchContext()
+    ctx_custom.launch_configurations.update(declared)
+    ctx_custom.launch_configurations["left_reset_joint_position"] = (
+        "[0.1, 0.0, 0.0, 0.2, 0.0, 0.0, 0.0, 5.4]"
+    )
+    ctx_custom.launch_configurations["right_reset_joint_position"] = (
+        "[0.0, -0.1, 0.0, 0.2, 0.0, 0.0, 0.0]"
+    )
+    ctx_custom.launch_configurations["waist_reset_joint_position"] = (
+        "[0.1, 0.2]"
+    )
+    ctx_custom.launch_configurations["head_reset_joint_position"] = (
+        "[0.2, -0.2]"
+    )
+    custom_nodes = opaque.execute(ctx_custom)
+    assert len(custom_nodes) == 1
+    custom_nodes[0]._perform_substitutions(ctx_custom)
+    custom_loaded = yaml.safe_load(
+        Path(
+            custom_nodes[0]._Node__expanded_parameter_arguments[1][0]
+        ).read_text(encoding="utf-8")
+    )
+    custom_overrides = next(iter(custom_loaded.values()))["ros__parameters"]
+    assert custom_overrides["left_reset_joint_position"] == [
+        0.1,
+        0.0,
+        0.0,
+        0.2,
+        0.0,
+        0.0,
+        0.0,
+        5.4,
+    ]
+    assert custom_overrides["right_reset_joint_position"] == [
+        0.0,
+        -0.1,
+        0.0,
+        0.2,
+        0.0,
+        0.0,
+        0.0,
+    ]
+    assert custom_overrides["waist_reset_joint_position"] == [0.1, 0.2]
+    assert custom_overrides["head_reset_joint_position"] == [0.2, -0.2]
+
+    for bad_value in ("invalid", "[1.0, 'x']"):
+        ctx_bad = LaunchContext()
+        ctx_bad.launch_configurations.update(declared)
+        ctx_bad.launch_configurations["left_reset_joint_position"] = bad_value
+        bad_nodes = opaque.execute(ctx_bad)
+        with pytest.raises((TypeError, ValueError)):
+            bad_nodes[0]._perform_substitutions(ctx_bad)

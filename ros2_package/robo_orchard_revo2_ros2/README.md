@@ -36,7 +36,8 @@ source ros2_package/install/setup.bash
 Validate topics and services without hardware:
 
 ```bash
-ros2 launch robo_orchard_revo2_ros2 revo2_driver.launch.py   hand_side:=right use_fake:=true
+ros2 launch robo_orchard_revo2_ros2 revo2_driver.launch.py \
+  hand_side:=right use_fake:=true
 ```
 
 ### Single Hand (RS-485 Modbus)
@@ -45,7 +46,8 @@ By default, `slave_id:=0` selects `126` (`0x7E`) for `left` and `127` (`0x7F`)
 for `right` under `/robot/<hand_side>_hand`:
 
 ```bash
-ros2 launch robo_orchard_revo2_ros2 revo2_driver.launch.py   hand_side:=left serial_port:=/dev/ttyUSB0 baudrate:=460800
+ros2 launch robo_orchard_revo2_ros2 revo2_driver.launch.py \
+  hand_side:=left serial_port:=/dev/ttyUSB0 baudrate:=460800
 ```
 
 If `serial_port` is omitted (empty) in single-hand mode, the driver calls the
@@ -82,10 +84,17 @@ example `/robot/left_hand`):
 | `status` | `diagnostic_msgs/msg/DiagnosticArray` | `hardware_id: revo2_<hand_side>` with `online`, `enabled`, `slave_id`, `serial_number`, `firmware_version`, `consecutive_errors`, `motor_states` |
 | `enable_ctrl` | `std_srvs/srv/Trigger` | Reconnect if offline and enable `joint_cmd` execution |
 | `disable_ctrl` | `std_srvs/srv/Trigger` | Gate off incoming `joint_cmd` messages |
-| `reset_ctrl` | `std_srvs/srv/Trigger` | Drive all 6 joints to `reset_positions_rad` when control is enabled (rejected while disabled) |
+| `reset_ctrl` | `std_srvs/srv/Trigger` | Write `reset_joint_position` to all 6 joints and return immediately once dispatched over Modbus (rejected while disabled) |
 
-See [`config/revo2_driver.example.yaml`](config/revo2_driver.example.yaml) for
-all node parameters and defaults.
+`reset_joint_position` (`double[]`, built-in default
+`[0.0, 1.242672, 0.0, 0.0, 0.0, 0.0]`; optional launch arguments
+`reset_joint_position` and `left_reset_joint_position` /
+`right_reset_joint_position` default to `""`, preserving node/YAML defaults)
+requires 6 finite radian targets within each joint's `[0.0, upper_rad]` bounds
+and can be updated dynamically at runtime via `ros2 param set`. All other
+parameters are startup-only; see
+[`config/revo2_driver.example.yaml`](config/revo2_driver.example.yaml) for
+static defaults.
 
 ## 6 Active URDF Joint Convention
 

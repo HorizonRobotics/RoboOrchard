@@ -17,10 +17,13 @@
 from __future__ import annotations
 import math
 import time
+from collections.abc import Sequence
 
 import rclpy
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
+from rcl_interfaces.msg import SetParametersResult
 from rclpy.node import Node, ParameterDescriptor
+from rclpy.parameter import Parameter
 from sensor_msgs.msg import JointState
 from std_srvs.srv import Trigger
 
@@ -34,6 +37,7 @@ from robo_orchard_revo2_ros2.driver import (
 from robo_orchard_revo2_ros2.kinematics import (
     NORMALIZED_MAX,
     REVO2_DOF,
+    REVO2_JOINT_LIMITS_RAD,
     default_joint_names,
     efforts_from_normalized,
     normalized_to_radians,
@@ -47,6 +51,40 @@ DEFAULT_SLAVE_IDS: dict[str, int] = {
     "left": 126,
     "right": 127,
 }
+
+DEFAULT_RESET_JOINT_POSITION: tuple[float, ...] = (
+    0.0,
+    1.242672,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+)
+
+
+def _validate_reset_joint_position(
+    values: Sequence[object],
+) -> tuple[list[float], tuple[int, ...]]:
+    if len(values) != REVO2_DOF:
+        raise ValueError(
+            f"reset_joint_position must contain {REVO2_DOF} finite floats"
+        )
+    positions: list[float] = []
+    for index, (raw, upper) in enumerate(
+        zip(values, REVO2_JOINT_LIMITS_RAD, strict=True)
+    ):
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            raise ValueError(
+                "reset_joint_position elements must be numeric floats"
+            )
+        numeric = float(raw)
+        if not math.isfinite(numeric) or numeric < 0.0 or numeric > upper:
+            raise ValueError(
+                f"reset_joint_position[{index}] must be finite and within "
+                f"[0.0, {upper}]"
+            )
+        positions.append(numeric)
+    return positions, tuple(radians_to_normalized(positions))
 
 
 class Revo2DriverNode(Node):
@@ -79,7 +117,7 @@ class Revo2DriverNode(Node):
             descriptor=ParameterDescriptor(dynamic_typing=True),
         )
         self.declare_parameter(
-            "reset_positions_rad", [0.0, 1.242672, 0.0, 0.0, 0.0, 0.0]
+            "reset_joint_position", list(DEFAULT_RESET_JOINT_POSITION)
         )
         self.declare_parameter("joint_state_topic", "joint_states")
         self.declare_parameter("joint_command_topic", "joint_cmd")
@@ -150,18 +188,13 @@ class Revo2DriverNode(Node):
             else default_joint_names(self.hand_side)
         )
 
-        reset_positions = [
-            float(v) for v in self.get_parameter("reset_positions_rad").value
-        ]
-        if len(reset_positions) != REVO2_DOF or not all(
-            math.isfinite(v) for v in reset_positions
-        ):
+        raw_reset_positions = self.get_parameter("reset_joint_position").value
+        if not isinstance(raw_reset_positions, (list, tuple)):
             raise ValueError(
-                f"reset_positions_rad must contain {REVO2_DOF} finite floats"
+                f"reset_joint_position must contain {REVO2_DOF} finite floats"
             )
-        self.reset_positions_rad = reset_positions
-        self._reset_positions_norm = tuple(
-            radians_to_normalized(self.reset_positions_rad)
+        self.reset_joint_position, self._reset_positions_norm = (
+            _validate_reset_joint_position(raw_reset_positions)
         )
 
         joint_state_topic = str(
@@ -192,6 +225,10 @@ class Revo2DriverNode(Node):
             serial_port=self.serial_port,
             baudrate=self.baudrate,
             slave_id=self.slave_id,
+        )
+
+        self._parameter_cb_handle = self.add_on_set_parameters_callback(
+            self._on_set_parameters
         )
 
         self._connect_hardware()
@@ -229,6 +266,35 @@ class Revo2DriverNode(Node):
     def online(self) -> bool:
         """Return whether the hand transport is online."""
         return self._online
+
+    def _on_set_parameters(
+        self, parameters: list[Parameter]
+    ) -> SetParametersResult:
+        staged: tuple[list[float], tuple[int, ...]] | None = None
+        for parameter in parameters:
+            if parameter.name != "reset_joint_position":
+                return SetParametersResult(
+                    successful=False,
+                    reason=(
+                        "Only reset_joint_position can be updated at runtime"
+                    ),
+                )
+            if (
+                parameter.type_ != Parameter.Type.DOUBLE_ARRAY
+                or not isinstance(parameter.value, (list, tuple))
+            ):
+                return SetParametersResult(
+                    successful=False,
+                    reason="reset_joint_position must be a double array",
+                )
+            try:
+                staged = _validate_reset_joint_position(parameter.value)
+            except ValueError as exc:
+                return SetParametersResult(successful=False, reason=str(exc))
+
+        if staged is not None:
+            self.reset_joint_position, self._reset_positions_norm = staged
+        return SetParametersResult(successful=True)
 
     def _connect_hardware(
         self, *, enable_on_connect: bool | None = None
@@ -446,11 +512,12 @@ class Revo2DriverNode(Node):
             )
             return response
         try:
+            target_norm = self._reset_positions_norm
             self._pending_target_norm = None
             self._client.set_finger_positions_and_speeds(
-                self._reset_positions_norm, self.command_speed
+                target_norm, self.command_speed
             )
-            self._last_sent_target_norm = self._reset_positions_norm
+            self._last_sent_target_norm = target_norm
             self._last_sent_monotonic = time.monotonic()
             self._consecutive_errors = 0
             self._last_error = ""

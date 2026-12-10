@@ -206,9 +206,15 @@ def _description(module=None, **overrides):
     context = types.SimpleNamespace(
         perform_substitution=lambda substitution: values[substitution.name]
     )
-    factory = description.entities.pop()
-    assert isinstance(factory, _OpaqueFunction)
-    description.entities.extend(factory.function(context, *factory.args))
+    _LaunchConfiguration.perform = lambda self, ctx: ctx.perform_substitution(
+        self
+    )
+    try:
+        factory = description.entities.pop()
+        assert isinstance(factory, _OpaqueFunction)
+        description.entities.extend(factory.function(context, *factory.args))
+    finally:
+        del _LaunchConfiguration.perform
     return description
 
 
@@ -239,9 +245,27 @@ def test_launch_starts_driver_bridge_teleop_and_one_manager():
     assert driver.launch_arguments["load_gripper"].name == "load_gripper"
     assert driver.launch_arguments["joint_stiffness"].name == "joint_stiffness"
     assert (
+        driver.launch_arguments["reset_joint_position"].name
+        == "reset_joint_position"
+    )
+    assert (
         driver.launch_arguments["robot_config_file"].name
         == "robot_config_file"
     )
+    reset_argument = next(
+        entity
+        for entity in description.entities
+        if isinstance(entity, _DeclareLaunchArgument)
+        and entity.name == "reset_joint_position"
+    )
+    assert reset_argument.default_value == ""
+    robotiq_reset_argument = next(
+        entity
+        for entity in description.entities
+        if isinstance(entity, _DeclareLaunchArgument)
+        and entity.name == "robotiq_reset_joint_position"
+    )
+    assert robotiq_reset_argument.default_value == ""
     stiffness_argument = next(
         entity
         for entity in description.entities
@@ -310,10 +334,12 @@ def test_launch_requires_project_manager_config():
         "use_rviz",
         "load_gripper",
         "joint_stiffness",
+        "reset_joint_position",
         "robot_config_file",
         "enable_robotiq",
         "robotiq_use_fake",
         "auto_enable",
+        "robotiq_reset_joint_position",
         "robotiq_config_file",
         "engagement_config_file",
         "urdf_path",
@@ -364,6 +390,37 @@ def test_launch_forwards_explicit_joint_stiffness_to_driver(enable_robotiq):
         ]
     )
     assert context.perform_substitution(forwarded) == gains
+
+
+@pytest.mark.parametrize("enable_robotiq", ["false", "true"])
+def test_launch_forwards_reset_joint_positions_to_drivers(enable_robotiq):
+    arm_pose = "[0.1, -0.5, 0.0, -2.0, 0.0, 1.5, 0.8]"
+    gripper_pose = "[0.04]"
+    description = _description(
+        reset_joint_position=arm_pose,
+        robotiq_reset_joint_position=gripper_pose,
+        enable_robotiq=enable_robotiq,
+    )
+    includes = [
+        entity
+        for entity in description.entities
+        if isinstance(entity, _IncludeLaunchDescription)
+    ]
+    context = types.SimpleNamespace(
+        perform_substitution=lambda substitution: {
+            "reset_joint_position": arm_pose,
+            "robotiq_reset_joint_position": gripper_pose,
+        }[substitution.name]
+    )
+    arm_forwarded = includes[0].launch_arguments["reset_joint_position"]
+    assert isinstance(arm_forwarded, _LaunchConfiguration)
+    assert context.perform_substitution(arm_forwarded) == arm_pose
+    if enable_robotiq == "true":
+        gripper_forwarded = includes[1].launch_arguments[
+            "reset_joint_position"
+        ]
+        assert isinstance(gripper_forwarded, _LaunchConfiguration)
+        assert context.perform_substitution(gripper_forwarded) == gripper_pose
 
 
 @pytest.mark.parametrize("enable_robotiq", ["false", "true"])
@@ -471,6 +528,10 @@ def test_combined_launch_and_shipped_configs(monkeypatch, driver_config):
     assert driver.launch_arguments["namespace"] == "robotiq"
     assert driver.launch_arguments["use_fake"].name == "robotiq_use_fake"
     assert driver.launch_arguments["auto_enable"].name == "auto_enable"
+    assert (
+        driver.launch_arguments["reset_joint_position"].name
+        == "robotiq_reset_joint_position"
+    )
     if driver_config:
         assert driver.launch_arguments["config_file"] == driver_config
     else:
@@ -504,7 +565,10 @@ def test_combined_launch_and_shipped_configs(monkeypatch, driver_config):
         "/robotiq/joint_commands",
     ]
     assert manager.enable_services == []
-    assert manager.reset_services == ["/robot/franka/reset_ctrl"]
+    assert manager.reset_services == [
+        "/robot/franka/reset_ctrl",
+        "/robotiq/reset_ctrl",
+    ]
     assert manager.replay_time_s == 0.0
 
 
@@ -523,14 +587,33 @@ def test_robotiq_auto_enable_defaults_off_and_is_typed_at_driver():
         )
         assert argument.default_value == "false"
         if path != LAUNCH_PATH:
-            driver = next(
+            defaults = {
+                entity.name: entity.default_value
+                for entity in description.entities
+                if isinstance(entity, _DeclareLaunchArgument)
+            }
+            factory = next(
                 entity
                 for entity in description.entities
-                if isinstance(entity, _Node)
+                if isinstance(entity, _OpaqueFunction)
+            )
+            context = types.SimpleNamespace(
+                perform_substitution=lambda sub, d=defaults: d[sub.name]
+            )
+            _LaunchConfiguration.perform = lambda self, ctx: (
+                ctx.perform_substitution(self)
+            )
+            try:
+                nodes = factory.function(context, *factory.args)
+            finally:
+                del _LaunchConfiguration.perform
+            driver = next(
+                entity for entity in nodes if isinstance(entity, _Node)
             )
             value = driver.kwargs["parameters"][1]["auto_enable"]
             assert value.value.name == "auto_enable"
             assert value.value_type is bool
+            assert "reset_joint_position" not in driver.kwargs["parameters"][1]
 
 
 @pytest.mark.parametrize("load_gripper", ["false", "true"])

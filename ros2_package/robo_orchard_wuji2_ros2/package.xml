@@ -9,6 +9,7 @@
   <url type="repository">https://github.com/wuji-technology/wuji-ros2</url>
   <buildtool_depend>ament_cmake</buildtool_depend>
   <depend>nlohmann-json-dev</depend>
+  <depend>rcl_interfaces</depend>
   <depend>rclcpp</depend>
   <depend>sensor_msgs</depend>
   <depend>std_msgs</depend>

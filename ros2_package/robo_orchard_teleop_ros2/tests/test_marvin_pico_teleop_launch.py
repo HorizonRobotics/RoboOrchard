@@ -71,6 +71,7 @@ def _load_module():
     modules["launch"].LaunchDescription = _LaunchDescription
     modules["launch.actions"].DeclareLaunchArgument = _Entity
     modules["launch.actions"].IncludeLaunchDescription = _Entity
+    modules["launch.actions"].OpaqueFunction = _Entity
     modules[
         "launch.launch_description_sources"
     ].PythonLaunchDescriptionSource = _Entity
@@ -111,6 +112,8 @@ def test_marvin_launch_wires_keyboard_input_parameters():
     }
     assert arguments["operator_input_source"].default_value == "pico"
     assert arguments["keyboard_control_side"].default_value == "both"
+    assert arguments["left_reset_joint_position"].default_value == ""
+    assert arguments["right_reset_joint_position"].default_value == ""
 
     teleop = next(
         entity

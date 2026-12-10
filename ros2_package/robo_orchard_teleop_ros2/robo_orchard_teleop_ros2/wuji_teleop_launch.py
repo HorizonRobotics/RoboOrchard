@@ -33,7 +33,7 @@ _HAND2_DRIVER_ARGUMENT_DEFAULTS = {
     "publish_joint_diagnostics": "true",
     "publish_imu": "true",
     "publish_fingertip_tactile": "false",
-    "reset_joint_position": str([0.0] * 20),
+    "reset_joint_position": "",
     "reset_duration_s": "2.0",
     "reset_timeout_s": "5.0",
 }
@@ -180,6 +180,18 @@ def declare_wuji_teleop_arguments(
                 description=f"Hand 2 only: shared driver {name} setting.",
             )
         )
+    for side in ("left", "right"):
+        arguments.append(
+            DeclareLaunchArgument(
+                f"hand2_{side}_reset_joint_position",
+                default_value="",
+                description=(
+                    f"Hand 2 only: optional {side}-hand 20-element reset "
+                    "target in radians; overrides hand2_reset_joint_position "
+                    "when non-empty."
+                ),
+            )
+        )
     return arguments
 
 
@@ -210,7 +222,9 @@ def resolve_wuji_launch_instances(
 
 
 def build_wuji_pair_actions(
-    instance: WujiTeleopInstance, command_topic: str
+    instance: WujiTeleopInstance,
+    command_topic: str,
+    context: Any = None,
 ) -> tuple[IncludeLaunchDescription, IncludeLaunchDescription]:
     """Build the hand and glove launch includes for one instance."""
     hand_arguments = {
@@ -224,6 +238,17 @@ def build_wuji_pair_actions(
         )
         for name in _HAND2_DRIVER_ARGUMENT_DEFAULTS:
             hand_arguments[name] = LaunchConfiguration(f"hand2_{name}")
+        if context is not None:
+            side_arg = f"hand2_{instance.hand_side}_reset_joint_position"
+            side_value = (
+                context.get(side_arg, "")
+                if isinstance(context, dict)
+                else LaunchConfiguration(side_arg).perform(context)
+            )
+            if str(side_value).strip():
+                hand_arguments["reset_joint_position"] = LaunchConfiguration(
+                    side_arg
+                )
     else:
         hand_source = _launch_source("wujihand_bringup", "wujihand.launch.py")
         hand_arguments.update(

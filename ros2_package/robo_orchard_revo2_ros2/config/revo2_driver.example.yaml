@@ -13,7 +13,7 @@
     disconnect_after_failures: 3
     max_current_ma: 800
     turbo: true
-    reset_positions_rad: [0.0, 1.242672, 0.0, 0.0, 0.0, 0.0]
     joint_state_topic: "joint_states"
     joint_command_topic: "joint_cmd"
     status_topic: "status"
+    # reset_joint_position defaults to the node's built-in open-hand pose; uncomment to override.

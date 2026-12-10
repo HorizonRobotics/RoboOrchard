@@ -21,46 +21,51 @@ from unittest.mock import patch
 
 import pytest
 from launch import LaunchContext, LaunchDescription
-from launch.actions import DeclareLaunchArgument, GroupAction
+from launch.actions import DeclareLaunchArgument, GroupAction, OpaqueFunction
 from launch_ros.actions import Node
 
 PACKAGE = Path(__file__).resolve().parents[1]
 
 
-def _description() -> tuple[LaunchDescription, dict[str, Any]]:
+def _evaluate_single(
+    overrides: dict[str, str] | None = None,
+) -> tuple[LaunchContext, Node, dict[str, Any]]:
     path = PACKAGE / "launch" / "wuji_hand2.launch.py"
     spec = importlib.util.spec_from_file_location("wuji_hand2_launch", path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    context = LaunchContext()
+    if overrides:
+        context.launch_configurations.update(overrides)
     with (
         patch.object(
             module, "get_package_share_directory", return_value=str(PACKAGE)
         ),
-        patch.object(module, "Node", wraps=Node) as node,
+        patch.object(module, "Node", wraps=Node) as node_spy,
     ):
         description = module.generate_launch_description()
-    return description, node.call_args.kwargs
+        for action in description.entities:
+            if isinstance(action, DeclareLaunchArgument):
+                action.execute(context)
+        opaque = next(
+            action
+            for action in description.entities
+            if isinstance(action, OpaqueFunction)
+        )
+        [created_node] = opaque.execute(context)
+    return context, created_node, node_spy.call_args.kwargs
 
 
 def test_defaults_are_disabled_and_namespaced() -> None:
     """Resolve real Humble substitutions without starting any process."""
-    description, node_arguments = _description()
-    context = LaunchContext()
-    arguments = {
-        action.name: action
-        for action in description.entities
-        if isinstance(action, DeclareLaunchArgument)
-    }
-    for argument in arguments.values():
-        argument.execute(context)
-    node = next(
-        action for action in description.entities if isinstance(action, Node)
-    )
+    context, node, node_arguments = _evaluate_single()
     assert node.node_package == "robo_orchard_wuji2_ros2"
     assert context.launch_configurations["hand_name"] == "hand_right"
+    assert context.launch_configurations["reset_joint_position"] == ""
     assert node_arguments["namespace"].perform(context) == "hand_right"
     overrides = node_arguments["parameters"][1]
+    assert "reset_joint_position" not in overrides
     values = {key: value.evaluate(context) for key, value in overrides.items()}
     assert values == {
         "endpoint": "",
@@ -71,7 +76,6 @@ def test_defaults_are_disabled_and_namespaced() -> None:
         "publish_joint_diagnostics": True,
         "publish_imu": True,
         "publish_fingertip_tactile": False,
-        "reset_joint_position": [0.0] * 20,
         "reset_duration_s": 2.0,
         "reset_timeout_s": 5.0,
         "reset_feedback_timeout_s": 0.2,
@@ -81,22 +85,19 @@ def test_defaults_are_disabled_and_namespaced() -> None:
 
 def test_explicit_left_instance_and_parameter_types() -> None:
     """Keep serial strings typed and namespaces independent."""
-    description, node_arguments = _description()
-    context = LaunchContext()
-    context.launch_configurations.update(
-        hand_name="hand_left_second",
-        hand_side="left",
-        serial_number="000123",
-        endpoint="usb://example",
-        auto_enable="false",
-        publish_imu="false",
-        connect_timeout="2.5",
-        reset_joint_position=str([0.1] * 20),
-        reset_duration_s="1.5",
+    context, _node, node_arguments = _evaluate_single(
+        {
+            "hand_name": "hand_left_second",
+            "hand_side": "left",
+            "serial_number": "000123",
+            "endpoint": "usb://example",
+            "auto_enable": "false",
+            "publish_imu": "false",
+            "connect_timeout": "2.5",
+            "reset_joint_position": str([0.1] * 20),
+            "reset_duration_s": "1.5",
+        }
     )
-    for action in description.entities:
-        if isinstance(action, DeclareLaunchArgument):
-            action.execute(context)
     assert node_arguments["namespace"].perform(context) == "hand_left_second"
     values = {
         key: value.evaluate(context)
@@ -170,15 +171,12 @@ def _dual_instances(
 
 def test_dual_defaults_match_single_and_keep_scopes_isolated() -> None:
     """Compose disabled left/right nodes without leaking child selectors."""
-    single, node_arguments = _description()
-    context = LaunchContext()
-    for action in single.entities:
-        if isinstance(action, DeclareLaunchArgument):
-            action.execute(context)
+    context, _node, node_arguments = _evaluate_single()
     expected = {
         name: value.evaluate(context)
         for name, value in node_arguments["parameters"][1].items()
     }
+    assert "reset_joint_position" not in expected
     instances, configurations = _dual_instances(
         {"left_serial_number": "000123", "right_endpoint": "usb://right"}
     )
@@ -204,6 +202,8 @@ def test_dual_defaults_match_single_and_keep_scopes_isolated() -> None:
         "right_endpoint",
         "left_serial_number",
         "right_serial_number",
+        "left_reset_joint_position",
+        "right_reset_joint_position",
     }
     for name in shared:
         assert configurations[name] == context.launch_configurations[name]
@@ -218,7 +218,7 @@ def test_dual_defaults_match_single_and_keep_scopes_isolated() -> None:
         (
             {
                 "left_endpoint": " ",
-                "left_serial_number": "\t",
+                "left_serial_number": "	",
                 "right_endpoint": "usb://right",
             },
             "left",
@@ -297,4 +297,38 @@ def test_dual_selectors_and_all_shared_options_are_forwarded() -> None:
             "serial_number": "000456",
         },
     ]
-    assert configurations == overrides
+    assert configurations == {
+        **overrides,
+        "left_reset_joint_position": "",
+        "right_reset_joint_position": "",
+    }
+
+
+def test_dual_per_side_reset_joint_position_overrides() -> None:
+    """Allow per-hand reset targets while falling back to shared default."""
+    left_target = [0.15] * 20
+    right_target = [0.25] * 20
+    shared_target = [0.05] * 20
+
+    instances, _ = _dual_instances(
+        {
+            "left_serial_number": "000123",
+            "right_serial_number": "000456",
+            "reset_joint_position": str(shared_target),
+            "left_reset_joint_position": str(left_target),
+        }
+    )
+    assert instances[0]["reset_joint_position"] == left_target
+    assert instances[1]["reset_joint_position"] == shared_target
+
+    both_instances, _ = _dual_instances(
+        {
+            "left_serial_number": "000123",
+            "right_serial_number": "000456",
+            "reset_joint_position": str(shared_target),
+            "left_reset_joint_position": str(left_target),
+            "right_reset_joint_position": str(right_target),
+        }
+    )
+    assert both_instances[0]["reset_joint_position"] == left_target
+    assert both_instances[1]["reset_joint_position"] == right_target

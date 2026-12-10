@@ -180,7 +180,10 @@ JointPositionCommandController::on_init() {
     auto_declare<bool>("enable_target_step_limit", true);
     auto_declare<double>("max_target_step", 0.2);
     auto_declare<double>("reset_timeout", 30.0);
-    auto_declare<std::vector<double>>("reset_joint_position", {});
+    auto_declare<std::vector<double>>(
+        "reset_joint_position",
+        std::vector<double>(kDefaultResetJointPosition.begin(),
+                            kDefaultResetJointPosition.end()));
     auto_declare<std::vector<double>>(
         "max_velocity", {2.62, 2.62, 2.62, 2.62, 5.26, 4.18, 5.26});
     auto_declare<std::vector<double>>(
@@ -200,6 +203,7 @@ JointPositionCommandController::on_init() {
 JointPositionCommandController::CallbackReturn
 JointPositionCommandController::on_configure(
     const rclcpp_lifecycle::State & /*previous_state*/) {
+  parameter_callback_handle_.reset();
   if (!loadParameters()) {
     return CallbackReturn::ERROR;
   }
@@ -213,6 +217,10 @@ JointPositionCommandController::on_configure(
       reset_service_name_,
       std::bind(&JointPositionCommandController::resetServiceCallback, this,
                 std::placeholders::_1, std::placeholders::_2));
+  parameter_callback_handle_ = get_node()->add_on_set_parameters_callback(
+      [this](const std::vector<rclcpp::Parameter> &parameters) {
+        return onSetParameters(parameters);
+      });
 
   command_buffer_.writeFromNonRT(JointCommand{});
   if (enable_target_step_limit_) {
@@ -329,7 +337,6 @@ void JointPositionCommandController::resetServiceCallback(
   }
 
   JointCommand command;
-  command.positions = reset_joint_position_;
   command.sequence = next_command_sequence_.fetch_add(1);
   command.valid = true;
   command.is_reset = true;
@@ -343,6 +350,7 @@ void JointPositionCommandController::resetServiceCallback(
       response->message = "Reset failed: another reset is already in progress.";
       return;
     }
+    command.positions = reset_joint_position_;
     command_buffer_.writeFromNonRT(command);
   }
 
@@ -389,6 +397,69 @@ void JointPositionCommandController::resetServiceCallback(
   // The mutually exclusive service callback prevents command callbacks from
   // draining their queue during reset. Discard that queue before returning.
   createCommandSubscription();
+}
+
+std::optional<std::array<double, JointPositionCommandController::kNumberOfJoints>>
+JointPositionCommandController::validateResetJointPosition(
+    const std::vector<double> &values,
+    const std::array<double, kNumberOfJoints> &lower_limits,
+    const std::array<double, kNumberOfJoints> &upper_limits,
+    std::string *reason) const {
+  if (values.size() != kNumberOfJoints) {
+    if (reason != nullptr) {
+      *reason = "reset_joint_position must contain 7 values";
+    }
+    return std::nullopt;
+  }
+  std::array<double, kNumberOfJoints> validated{};
+  for (std::size_t index = 0; index < kNumberOfJoints; ++index) {
+    if (!std::isfinite(values[index]) || values[index] < lower_limits[index] ||
+        values[index] > upper_limits[index]) {
+      if (reason != nullptr) {
+        *reason =
+            "Invalid reset position for joint " + std::to_string(index + 1);
+      }
+      return std::nullopt;
+    }
+    validated[index] = values[index];
+  }
+  return validated;
+}
+
+rcl_interfaces::msg::SetParametersResult
+JointPositionCommandController::onSetParameters(
+    const std::vector<rclcpp::Parameter> &parameters) {
+  rcl_interfaces::msg::SetParametersResult result;
+  result.successful = false;
+  std::optional<std::array<double, kNumberOfJoints>> staged;
+  for (const auto &parameter : parameters) {
+    if (parameter.get_name() != "reset_joint_position") {
+      result.reason = "Only reset_joint_position can be updated at runtime";
+      return result;
+    }
+    if (parameter.get_type() != rclcpp::ParameterType::PARAMETER_DOUBLE_ARRAY) {
+      result.reason = "reset_joint_position must be a double array";
+      return result;
+    }
+    staged = validateResetJointPosition(parameter.as_double_array(),
+                                        lower_limits_, upper_limits_,
+                                        &result.reason);
+    if (!staged) {
+      return result;
+    }
+  }
+
+  const std::lock_guard<std::mutex> lock(command_write_mutex_);
+  if (reset_state_.load() != ResetState::kIdle) {
+    result.reason =
+        "Cannot update reset_joint_position while reset is in progress";
+    return result;
+  }
+  if (staged) {
+    reset_joint_position_ = *staged;
+  }
+  result.successful = true;
+  return result;
 }
 
 bool JointPositionCommandController::loadParameters() {
@@ -463,6 +534,9 @@ bool JointPositionCommandController::loadParameters() {
     return false;
   }
 
+  std::array<double, kNumberOfJoints> parsed_max_velocity{};
+  std::array<double, kNumberOfJoints> parsed_lower_limits{};
+  std::array<double, kNumberOfJoints> parsed_upper_limits{};
   for (std::size_t index = 0; index < kNumberOfJoints; ++index) {
     if (!std::isfinite(max_velocity[index]) || max_velocity[index] <= 0.0) {
       RCLCPP_ERROR(get_node()->get_logger(),
@@ -476,17 +550,26 @@ bool JointPositionCommandController::loadParameters() {
                    "Invalid position limits for joint %zu", index + 1);
       return false;
     }
-    if (!std::isfinite(reset_joint_position[index]) ||
-        reset_joint_position[index] < lower_limits[index] ||
-        reset_joint_position[index] > upper_limits[index]) {
-      RCLCPP_ERROR(get_node()->get_logger(),
-                   "Invalid reset position for joint %zu", index + 1);
-      return false;
-    }
-    max_velocity_[index] = max_velocity[index];
-    lower_limits_[index] = lower_limits[index];
-    upper_limits_[index] = upper_limits[index];
-    reset_joint_position_[index] = reset_joint_position[index];
+    parsed_max_velocity[index] = max_velocity[index];
+    parsed_lower_limits[index] = lower_limits[index];
+    parsed_upper_limits[index] = upper_limits[index];
+  }
+
+  std::string reset_error;
+  const auto validated_reset = validateResetJointPosition(
+      reset_joint_position, parsed_lower_limits, parsed_upper_limits,
+      &reset_error);
+  if (!validated_reset) {
+    RCLCPP_ERROR(get_node()->get_logger(), "%s", reset_error.c_str());
+    return false;
+  }
+
+  max_velocity_ = parsed_max_velocity;
+  lower_limits_ = parsed_lower_limits;
+  upper_limits_ = parsed_upper_limits;
+  {
+    const std::lock_guard<std::mutex> lock(command_write_mutex_);
+    reset_joint_position_ = *validated_reset;
   }
   return true;
 }

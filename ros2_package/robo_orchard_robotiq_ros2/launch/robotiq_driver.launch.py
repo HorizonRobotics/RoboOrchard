@@ -16,13 +16,43 @@
 
 
 from pathlib import Path
+from typing import Any, List
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument
+from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
+
+
+def _create_driver_node(context: Any) -> list[Node]:
+    overrides: dict[str, Any] = {
+        "use_fake": ParameterValue(
+            LaunchConfiguration("use_fake"), value_type=bool
+        ),
+        "auto_enable": ParameterValue(
+            LaunchConfiguration("auto_enable"), value_type=bool
+        ),
+    }
+    if LaunchConfiguration("reset_joint_position").perform(context).strip():
+        overrides["reset_joint_position"] = ParameterValue(
+            LaunchConfiguration("reset_joint_position"),
+            value_type=List[float],
+        )
+    return [
+        Node(
+            package="robo_orchard_robotiq_ros2",
+            executable="robotiq_driver_node",
+            name="robotiq_driver",
+            namespace=LaunchConfiguration("namespace"),
+            output="screen",
+            parameters=[
+                LaunchConfiguration("config_file"),
+                overrides,
+            ],
+        )
+    ]
 
 
 def generate_launch_description() -> LaunchDescription:
@@ -44,23 +74,14 @@ def generate_launch_description() -> LaunchDescription:
                     "Activate once at startup; fingers may fully open/close."
                 ),
             ),
-            Node(
-                package="robo_orchard_robotiq_ros2",
-                executable="robotiq_driver_node",
-                name="robotiq_driver",
-                namespace=LaunchConfiguration("namespace"),
-                output="screen",
-                parameters=[
-                    LaunchConfiguration("config_file"),
-                    {
-                        "use_fake": ParameterValue(
-                            LaunchConfiguration("use_fake"), value_type=bool
-                        ),
-                        "auto_enable": ParameterValue(
-                            LaunchConfiguration("auto_enable"), value_type=bool
-                        ),
-                    },
-                ],
+            DeclareLaunchArgument(
+                "reset_joint_position",
+                default_value="",
+                description=(
+                    "Optional single-element opening target in metres for "
+                    "reset_ctrl; empty preserves the node/YAML default."
+                ),
             ),
+            OpaqueFunction(function=_create_driver_node),
         ]
     )

@@ -13,6 +13,7 @@
   <depend>kdl_parser</depend>
   <depend>nav_msgs</depend>
   <depend>orocos_kdl</depend>
+  <depend>rcl_interfaces</depend>
   <depend>rclcpp</depend>
   <depend>sensor_msgs</depend>
   <depend>std_srvs</depend>

@@ -16,13 +16,14 @@
 
 from __future__ import annotations
 from pathlib import Path
-from typing import Any
+from typing import Any, List
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 
 
 def _parse_bool(raw: str) -> bool:
@@ -65,6 +66,12 @@ def _create_driver_node(context: Any) -> list[Node]:
     slave_id = LaunchConfiguration("slave_id").perform(context).strip()
     if slave_id:
         overrides["slave_id"] = int(slave_id)
+
+    if LaunchConfiguration("reset_joint_position").perform(context).strip():
+        overrides["reset_joint_position"] = ParameterValue(
+            LaunchConfiguration("reset_joint_position"),
+            value_type=List[float],
+        )
 
     parameters: list[Any] = []
     if config_file:
@@ -138,6 +145,14 @@ def generate_launch_description() -> LaunchDescription:
                 "auto_enable",
                 default_value="true",
                 description="Accept JointState commands immediately on start.",
+            ),
+            DeclareLaunchArgument(
+                "reset_joint_position",
+                default_value="",
+                description=(
+                    "Optional 6-element reset joint target in radians for "
+                    "reset_ctrl; empty preserves the node/YAML default."
+                ),
             ),
             DeclareLaunchArgument(
                 "config_file",

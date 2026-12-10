@@ -27,6 +27,18 @@
 #include <utility>
 namespace wuji_hand2_driver {
 
+sdk::Status validate_reset_joint_position(const std::vector<double>& values) {
+  if (values.size() != 20U) {
+    return sdk::Status::failure("reset_joint_position must contain exactly 20 positions in radians");
+  }
+  for (const double value : values) {
+    if (!std::isfinite(value) || std::abs(value) > std::numeric_limits<float>::max()) {
+      return sdk::Status::failure("reset_joint_position must contain finite float-representable values");
+    }
+  }
+  return sdk::Status::success();
+}
+
 void declare_driver_parameters(rclcpp::Node& node) {
   node.declare_parameter<std::string>("endpoint", "");
   node.declare_parameter<std::string>("serial_number", "");
@@ -65,13 +77,9 @@ sdk::Status read_driver_config(const rclcpp::Node& node, DriverConfig& output) {
   if (!std::isfinite(config.connect_timeout) || config.connect_timeout < 0.0) {
     return sdk::Status::failure("connect_timeout must be finite and nonnegative");
   }
-  if (config.reset_joint_position.size() != 20U) {
-    return sdk::Status::failure("reset_joint_position must contain exactly 20 positions in radians");
-  }
-  for (const double value : config.reset_joint_position) {
-    if (!std::isfinite(value) || std::abs(value) > std::numeric_limits<float>::max()) {
-      return sdk::Status::failure("reset_joint_position must contain finite float-representable values");
-    }
+  const sdk::Status reset_status = validate_reset_joint_position(config.reset_joint_position);
+  if (!reset_status) {
+    return reset_status;
   }
   if (!std::isfinite(config.reset_duration_s) || config.reset_duration_s <= 0.0 ||
       !std::isfinite(config.reset_timeout_s) || config.reset_timeout_s <= config.reset_duration_s ||

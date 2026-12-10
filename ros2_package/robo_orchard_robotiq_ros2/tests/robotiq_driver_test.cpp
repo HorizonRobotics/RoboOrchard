@@ -26,6 +26,8 @@ namespace
 using namespace std::chrono_literals;
 using robo_orchard_robotiq_ros2::command_position;
 using robo_orchard_robotiq_ros2::exchange_fresh;
+using robo_orchard_robotiq_ros2::reset_position_register;
+using robo_orchard_robotiq_ros2::reset_settled;
 using robo_orchard_robotiq_ros2::stop_command;
 } // namespace
 
@@ -54,6 +56,46 @@ TEST(RobotiqDriver, OpeningDirectionAndCommandValidation)
   message.effort.clear();
   message.name.push_back("other");
   EXPECT_FALSE(command_position(message, "gripper"));
+
+  EXPECT_EQ(reset_position_register({0.085}), std::optional<uint8_t>(3));
+  EXPECT_EQ(reset_position_register({0.0}), std::optional<uint8_t>(230));
+  EXPECT_FALSE(reset_position_register({}));
+  EXPECT_FALSE(reset_position_register({0.02, 0.04}));
+  EXPECT_FALSE(reset_position_register({-0.01}));
+  EXPECT_FALSE(reset_position_register({0.1}));
+  EXPECT_FALSE(reset_position_register({std::numeric_limits<double>::quiet_NaN()}));
+}
+
+TEST(RobotiqDriver, ResetSettledRequiresEchoAndToleranceOrObjectStop)
+{
+  const uint8_t target_reg =
+      Robotiq::units::openingToRegister(0.02, Robotiq::profiles::k2F85).value();
+  Robotiq::GripperStatus status;
+  // gACT=1, gGTO=1, gSTA=Complete(3), gOBJ=Moving(0) -> 0x39
+  status.gripperStatus = Robotiq::GripperStatusFlags::fromRaw(0x39);
+  status.positionRequestEcho = 3; // previous target echo
+  status.position = target_reg;
+  EXPECT_FALSE(reset_settled(status, target_reg, 0.02, 0.003));
+
+  status.positionRequestEcho = target_reg;
+  status.position = 3; // still at 0.085 m while Moving
+  EXPECT_FALSE(reset_settled(status, target_reg, 0.02, 0.003));
+
+  // Within tolerance while gOBJ is still Moving settles immediately.
+  status.position = target_reg;
+  EXPECT_TRUE(reset_settled(status, target_reg, 0.02, 0.003));
+
+  // Contact stop with echoed target settles even away from target opening.
+  status.position = 3;
+  // gACT=1, gGTO=1, gSTA=Complete(3), gOBJ=DetectedWhileClosing(2) -> 0xB9
+  status.gripperStatus = Robotiq::GripperStatusFlags::fromRaw(0xB9);
+  EXPECT_TRUE(reset_settled(status, target_reg, 0.02, 0.003));
+
+  // Stale AtRequestedPosition on an older positionRequestEcho does not settle.
+  // gACT=1, gGTO=1, gSTA=Complete(3), gOBJ=AtRequestedPosition(3) -> 0xF9
+  status.gripperStatus = Robotiq::GripperStatusFlags::fromRaw(0xF9);
+  status.positionRequestEcho = 3;
+  EXPECT_FALSE(reset_settled(status, target_reg, 0.02, 0.003));
 }
 
 TEST(RobotiqDriver, RejectsCachedAndFaultedStatus)

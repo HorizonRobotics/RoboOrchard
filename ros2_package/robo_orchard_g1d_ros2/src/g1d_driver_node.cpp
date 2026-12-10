@@ -31,6 +31,8 @@
 #include <memory>
 #include <mutex>
 #include <nav_msgs/msg/odometry.hpp>
+#include <optional>
+#include <rcl_interfaces/msg/set_parameters_result.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/joint_state.hpp>
 #include <set>
@@ -100,17 +102,59 @@ void load_pair_param(
   target[1] = values[1];
 }
 
-void validate_pair_reset_target(
-    const std::array<double, 2>& target,
+std::optional<std::array<double, 2>> parse_pair_reset_target(
+    const std::vector<double>& values,
     const std::array<double, 2>& lower,
     const std::array<double, 2>& upper,
-    const char* label) {
-  for (int i = 0; i < 2; ++i) {
-    if (!std::isfinite(target[i]) || target[i] < lower[i] || target[i] > upper[i]) {
-      throw std::invalid_argument(
-          std::string(label) + " must be finite and within configured joint bounds");
+    const std::string& label,
+    std::string* reason = nullptr) {
+  if (values.size() != 2) {
+    if (reason != nullptr) {
+      *reason = label + " requires exactly two values";
     }
+    return std::nullopt;
   }
+  std::array<double, 2> parsed{};
+  for (std::size_t i = 0; i < 2; ++i) {
+    if (!std::isfinite(values[i]) || values[i] < lower[i] || values[i] > upper[i]) {
+      if (reason != nullptr) {
+        *reason = label + " must be finite and within configured joint bounds";
+      }
+      return std::nullopt;
+    }
+    parsed[i] = values[i];
+  }
+  return parsed;
+}
+
+std::optional<std::array<double, 8>> parse_arm_reset_target(
+    const g1d::Controller& control,
+    int side,
+    std::size_t expected_arm_joints,
+    const std::vector<double>& values,
+    const std::string& label,
+    std::string* reason = nullptr) {
+  if (values.size() != expected_arm_joints) {
+    if (reason != nullptr) {
+      *reason = label + " size must match configured arm joints";
+    }
+    return std::nullopt;
+  }
+  std::array<double, 8> parsed{};
+  for (std::size_t j = 0; j < expected_arm_joints; ++j) {
+    int jj = static_cast<int>(j);
+    double margin = jj < g1d::kArmJointsPerSide ? g1d::kArmCommandMarginRad : 0.0;
+    double lower = control.joint_lower(side, jj) + margin;
+    double upper = control.joint_upper(side, jj) - margin;
+    if (!std::isfinite(values[j]) || values[j] < lower || values[j] > upper) {
+      if (reason != nullptr) {
+        *reason = label + " must be finite and within joint bounds";
+      }
+      return std::nullopt;
+    }
+    parsed[j] = values[j];
+  }
+  return parsed;
 }
 
 struct ResetExecution {
@@ -230,22 +274,18 @@ class G1dDriver : public rclcpp::Node {
       }
       auto reset_vec = declare_parameter<std::vector<double>>(
           label + "_reset_joint_position", default_reset);
-      if (reset_vec.size() != expected_arm_joints) {
-        throw std::invalid_argument(
-            label + "_reset_joint_position size must match configured arm joints");
+      std::string arm_reset_error;
+      const auto parsed_arm_reset = parse_arm_reset_target(
+          *control_,
+          side,
+          expected_arm_joints,
+          reset_vec,
+          label + "_reset_joint_position",
+          &arm_reset_error);
+      if (!parsed_arm_reset.has_value()) {
+        throw std::invalid_argument(arm_reset_error);
       }
-      for (std::size_t j = 0; j < expected_arm_joints; ++j) {
-        int jj = static_cast<int>(j);
-        double margin = jj < g1d::kArmJointsPerSide ? g1d::kArmCommandMarginRad : 0.0;
-        double lower = control_->joint_lower(side, jj) + margin;
-        double upper = control_->joint_upper(side, jj) - margin;
-        if (!std::isfinite(reset_vec[j]) || reset_vec[j] < lower ||
-            reset_vec[j] > upper) {
-          throw std::invalid_argument(
-              label + "_reset_joint_position must be finite and within joint bounds");
-        }
-        arm_reset_targets_[side][j] = reset_vec[j];
-      }
+      arm_reset_targets_[side] = *parsed_arm_reset;
 
       tips[side] = declare_parameter<std::string>(
           label + "_ee_frame", label + "_wrist_yaw_link");
@@ -287,12 +327,22 @@ class G1dDriver : public rclcpp::Node {
     waist_names_ = declare_parameter<std::vector<std::string>>(
         "waist_joint_names", {"waist_yaw_joint", "waist_pitch_joint"});
     validate_unique_names(waist_names_, 2, "waist_joint_names");
-    load_pair_param(*this, "waist_reset_joint_position", waist_reset_target_);
-    validate_pair_reset_target(
-        waist_reset_target_,
-        options_.waist_lower,
-        options_.waist_upper,
-        "waist_reset_joint_position");
+    {
+      auto waist_reset_vec = declare_parameter<std::vector<double>>(
+          "waist_reset_joint_position",
+          {waist_reset_target_[0], waist_reset_target_[1]});
+      std::string waist_reset_error;
+      const auto parsed_waist_reset = parse_pair_reset_target(
+          waist_reset_vec,
+          options_.waist_lower,
+          options_.waist_upper,
+          "waist_reset_joint_position",
+          &waist_reset_error);
+      if (!parsed_waist_reset.has_value()) {
+        throw std::invalid_argument(waist_reset_error);
+      }
+      waist_reset_target_ = *parsed_waist_reset;
+    }
     waist_state_pub_ = create_publisher<JointState>("/robot/waist/joint_state", 10);
     waist_cmd_sub_ = create_subscription<JointState>(
         "/robot/waist/joint_cmd",
@@ -319,14 +369,22 @@ class G1dDriver : public rclcpp::Node {
 
     head_names_ = declare_parameter<std::vector<std::string>>(
         "head_joint_names", {"neck_pitch_joint", "neck_yaw_joint"});
-    load_pair_param(*this, "head_reset_joint_position", head_reset_target_);
+    auto head_reset_vec = declare_parameter<std::vector<double>>(
+        "head_reset_joint_position",
+        {head_reset_target_[0], head_reset_target_[1]});
     if (options_.has_head) {
       validate_unique_names(head_names_, 2, "head_joint_names");
-      validate_pair_reset_target(
-          head_reset_target_,
+      std::string head_reset_error;
+      const auto parsed_head_reset = parse_pair_reset_target(
+          head_reset_vec,
           options_.head_lower,
           options_.head_upper,
-          "head_reset_joint_position");
+          "head_reset_joint_position",
+          &head_reset_error);
+      if (!parsed_head_reset.has_value()) {
+        throw std::invalid_argument(head_reset_error);
+      }
+      head_reset_target_ = *parsed_head_reset;
       head_state_pub_ = create_publisher<JointState>("/robot/head/joint_state", 10);
       head_cmd_sub_ = create_subscription<JointState>(
           "/robot/head/joint_cmd",
@@ -490,6 +548,11 @@ class G1dDriver : public rclcpp::Node {
         lift_cmd_dds_topic);
     lift_cmd_pub_->InitChannel();
 
+    parameter_callback_handle_ = add_on_set_parameters_callback(
+        [this](const std::vector<rclcpp::Parameter>& parameters) {
+          return on_set_parameters(parameters);
+        });
+
     state_timer_ =
         create_wall_timer(std::chrono::milliseconds(10), [this] { publish_state(); });
     mobile_timer_ =
@@ -533,6 +596,110 @@ class G1dDriver : public rclcpp::Node {
   }
 
  private:
+  rcl_interfaces::msg::SetParametersResult on_set_parameters(
+      const std::vector<rclcpp::Parameter>& parameters) {
+    rcl_interfaces::msg::SetParametersResult result;
+    result.successful = false;
+
+    const std::size_t expected_arm_joints =
+        static_cast<std::size_t>(control_->joints_per_side());
+    std::array<std::optional<std::array<double, 8>>, 2> staged_arms{};
+    std::optional<std::array<double, 2>> staged_waist;
+    std::optional<std::array<double, 2>> staged_head;
+
+    for (const auto& parameter : parameters) {
+      const auto& name = parameter.get_name();
+      if (name == "left_reset_joint_position" ||
+          name == "right_reset_joint_position") {
+        if (parameter.get_type() != rclcpp::ParameterType::PARAMETER_DOUBLE_ARRAY) {
+          result.reason = name + " must be a double array";
+          return result;
+        }
+        const int side = name == "left_reset_joint_position" ? 0 : 1;
+        staged_arms[side] = parse_arm_reset_target(
+            *control_,
+            side,
+            expected_arm_joints,
+            parameter.as_double_array(),
+            name,
+            &result.reason);
+        if (!staged_arms[side].has_value()) {
+          return result;
+        }
+      } else if (name == "waist_reset_joint_position") {
+        if (parameter.get_type() != rclcpp::ParameterType::PARAMETER_DOUBLE_ARRAY) {
+          result.reason = name + " must be a double array";
+          return result;
+        }
+        staged_waist = parse_pair_reset_target(
+            parameter.as_double_array(),
+            options_.waist_lower,
+            options_.waist_upper,
+            name,
+            &result.reason);
+        if (!staged_waist.has_value()) {
+          return result;
+        }
+      } else if (name == "head_reset_joint_position") {
+        if (!options_.has_head) {
+          result.reason = "head is disabled (has_head=false)";
+          return result;
+        }
+        if (parameter.get_type() != rclcpp::ParameterType::PARAMETER_DOUBLE_ARRAY) {
+          result.reason = name + " must be a double array";
+          return result;
+        }
+        staged_head = parse_pair_reset_target(
+            parameter.as_double_array(),
+            options_.head_lower,
+            options_.head_upper,
+            name,
+            &result.reason);
+        if (!staged_head.has_value()) {
+          return result;
+        }
+      } else {
+        result.reason = "Only *_reset_joint_position parameters can be updated at runtime";
+        return result;
+      }
+    }
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (int side = 0; side < 2; ++side) {
+      if (staged_arms[side].has_value() && arm_resets_[side] != nullptr) {
+        const std::string label = side == 0 ? "left" : "right";
+        result.reason = "Cannot update " + label +
+                        "_reset_joint_position while " + label +
+                        " arm reset is in progress";
+        return result;
+      }
+    }
+    if (staged_waist.has_value() && waist_reset_ != nullptr) {
+      result.reason =
+          "Cannot update waist_reset_joint_position while waist reset is in progress";
+      return result;
+    }
+    if (staged_head.has_value() && head_reset_ != nullptr) {
+      result.reason =
+          "Cannot update head_reset_joint_position while head reset is in progress";
+      return result;
+    }
+
+    for (int side = 0; side < 2; ++side) {
+      if (staged_arms[side].has_value()) {
+        arm_reset_targets_[side] = *staged_arms[side];
+      }
+    }
+    if (staged_waist.has_value()) {
+      waist_reset_target_ = *staged_waist;
+    }
+    if (staged_head.has_value()) {
+      head_reset_target_ = *staged_head;
+    }
+    result.successful = true;
+    return result;
+  }
+
   void close_subscribers() {
     if (lowstate_sub_) lowstate_sub_->CloseChannel();
     if (waist_pitch_sub_) waist_pitch_sub_->CloseChannel();
@@ -1433,6 +1600,8 @@ class G1dDriver : public rclcpp::Node {
   rclcpp::TimerBase::SharedPtr state_timer_;
   rclcpp::TimerBase::SharedPtr mobile_timer_;
   rclcpp::TimerBase::SharedPtr diagnostic_timer_;
+  rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr
+      parameter_callback_handle_;
 };
 
 int main(int argc, char** argv) {
