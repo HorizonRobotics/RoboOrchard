@@ -169,8 +169,17 @@ std::optional<ControlMode> mode_from_parameter(const std::string & value)
 JointArray vector_to_joint_array(
   const std::vector<double> & values, const std::string & parameter_name)
 {
-  return robo_orchard_marvin_ros2::vector_to_joint_array_or_throw(
-    values, parameter_name);
+  if (values.size() != kJointCount) {
+    throw std::invalid_argument(parameter_name + " must contain seven values");
+  }
+  JointArray result{};
+  for (std::size_t index = 0; index < kJointCount; ++index) {
+    if (!std::isfinite(values[index])) {
+      throw std::invalid_argument(parameter_name + " must contain finite values");
+    }
+    result[index] = values[index];
+  }
+  return result;
 }
 
 ToolDynamicsArray vector_to_tool_dynamics_array(
